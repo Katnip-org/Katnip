@@ -769,7 +769,16 @@ export class Parser {
     private parseVariableDeclaration(): VariableDeclarationNode {
         this.logger.log(new KatnipLog(KatnipLogType.Debug, `parsing variable declaration starting with token: ${this.peek()?.token.type}`));
         const access = this.consume({ type: "Identifier", value: Object.values(VariableDeclarationType) }, "Expected 'private' or 'public' keyword");
+        // `cloud` is a modifier only when a name follows it, so a variable may still be called cloud
+        const cloud = this.checkToken("value", ["cloud"]) && this.peek(1)?.token.type === "Identifier";
+        if (cloud) this.advance();
         const variableName = this.consume({ type: "Identifier" }, "Expected variable name");
+        // `as "name"`: the Scratch name, when it isn't a valid identifier (a cloud variable's, or one Scratch looks up by name)
+        let scratchName: string | undefined;
+        if (this.checkToken("value", ["as"])) {
+            this.advance();
+            scratchName = this.consume({ type: "String" }, "Expected a quoted Scratch name after 'as'").token.value;
+        }
 
         // Needs a type annotation, an initializer, or both
         let typeAnnotation = null;
@@ -788,6 +797,8 @@ export class Parser {
             type: "VariableDeclaration",
             access: access.token.value as VariableDeclarationType,
             name: variableName.token.value,
+            ...(cloud && { cloud }),
+            ...(scratchName !== undefined && { scratchName }),
             varType: typeAnnotation,
             initializer: initializer,
             loc: {
@@ -797,7 +808,7 @@ export class Parser {
         };
     }
 
-    /** Parses `import "./thing.knip";` or `import "../sub/thing.knip" as thing;` */
+    /** Parses `import "./thing.knip";`, `import "../sub/thing.knip" as thing;`, or `costume "./a.svg" as "a b";` */
     private parseImportLike(type: "import" | "costume" | "sound"): StatementNode {
         const keyword = this.consume({ type: "Identifier", value: type}, `Expected ${type} keyword`);
         const specifier = this.consume({ type: "String" }, `Expected a quoted path after '${type}'`);
@@ -805,7 +816,13 @@ export class Parser {
         let alias: string | undefined;
         if (this.checkToken("value", ["as"])) {
             this.advance();
-            alias = this.consume({ type: "Identifier" }, "Expected a namespace name after 'as'").token.value;
+            if (type !== "import" && this.checkToken("type", ["String"])) {
+                alias = this.consume({ type: "String" }, "Expected a quoted name after 'as'").token.value; // any Scratch name
+            } else {
+                alias = this.consume({ type: "Identifier" }, type === "import"
+                    ? "Expected a namespace name after 'as'"
+                    : "Expected a name after 'as'").token.value;
+            }
         }
 
         this.expectSemicolon(`Expected ';' at the end of a${type === "import" ? "n" : ""} ${type} declaration`);
@@ -834,6 +851,12 @@ export class Parser {
             if (name === "stage")
                 this.report(new KatnipError("Parser", "'stage' is reserved; use a `stage { }` block to add code to the stage", nameToken.start));
         }
+        // `sprite Text as "Text & Cloud"`: the Scratch name, which blocks like `[x] of [sprite]` look up by
+        let scratchName: string | undefined;
+        if (!isStage && this.checkToken("value", ["as"])) {
+            this.advance();
+            scratchName = this.consume({ type: "String" }, "Expected a quoted Scratch name after 'as'").token.value;
+        }
 
         const stmts = this.parseBlockExpression();
         const body: BlockNode = {
@@ -845,6 +868,7 @@ export class Parser {
         return {
             type: "SpriteDeclaration",
             name,
+            ...(scratchName !== undefined && { scratchName }),
             body,
             loc: { start: nameToken.start, end: this.previous()?.end || nameToken.start }
         }

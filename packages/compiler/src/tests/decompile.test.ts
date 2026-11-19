@@ -91,7 +91,7 @@ test("Scratch-only blocks and names are translated or flagged", () => {
 
     const knip = decompileProject(project);
     expectChecks(knip.replace(/^\s*# unsupported.*\n/gm, ""));
-    assert.match(knip, /sprite Sprite_1 \{\n    private my_var: any = "hello";/);
+    assert.match(knip, /sprite Sprite_1 as "Sprite 1" \{\n    private my_var: any = "hello";/);
     assert.match(knip, /repeat \(10\) \{\n\s+motion\.forward\(5\);\n\s+\}/);
     assert.match(knip, /while \(!sensing\.touching\(sensing\.TouchTarget\.EDGE\)\) \{\n\s+looks\.say\(my_var\);/);
     assert.match(knip, /while \(true\) \{\}/);
@@ -224,26 +224,67 @@ test("a .kpkg carries every costume and sound and rebuilds the same assets", () 
     assert.deepEqual(assetsOf(rebuilt), assetsOf(sb3));
 });
 
-test("a .kpkg swaps spaces in asset names for _ in files and menu references", () => {
+test("an asset missing from the sb3 is noted and skipped, not fatal", () => {
+    const files = unzipSync(build(`sprite Cat { events.onFlag() { looks.show(); } }`));
+    const project = JSON.parse(strFromU8(files["project.json"]!));
+    const costume = project.targets.find((t: { isStage: boolean }) => !t.isStage).costumes[0];
+    delete files[costume.md5ext];
+    const knip = strFromU8(unzipSync(decompileSb3ToKpkg(zipSync(files)))["main.knip"]!);
+    assert.match(knip, new RegExp(`# missing from the sb3: costume "${costume.name}"`));
+});
+
+test("asset names that can't be file names keep their exact Scratch name, each in its own file", () => {
     const files = unzipSync(build(`sprite Cat { events.onFlag() { looks.switchCostume("kartnap"); looks.switchBackdrop(looks.Backdrop.NEXT); } }`));
     const project = JSON.parse(strFromU8(files["project.json"]!));
     const cat = project.targets.find((t: { isStage: boolean }) => !t.isStage);
     const before = cat.costumes[0].name;
     assert.equal(before, "kartnap");
-    cat.costumes[0].name = "my cat";
+    // A font sprite's glyphs: all four clean up to "_" as file names
+    const names = ["my cat", "|", "_", "/"];
+    cat.costumes = names.map((name) => ({ ...cat.costumes[0], name }));
     for (const b of Object.values(cat.blocks) as Block[])
         if (b.opcode === "looks_costume" && b.fields.COSTUME![0] === before) b.fields.COSTUME![0] = "my cat";
     files["project.json"] = strToU8(JSON.stringify(project));
 
     const pkg = unzipSync(decompileSb3ToKpkg(zipSync(files)));
     const knip = strFromU8(pkg["main.knip"]!);
-    assert.ok(pkg["assets/Cat/my_cat.svg"]);
-    assert.match(knip, /costume "\.\/assets\/Cat\/my_cat\.svg";/);
-    assert.match(knip, /looks\.switchCostume\("my_cat"\);/);
+    assert.match(knip, /costume "\.\/assets\/Cat\/my_cat\.svg" as "my cat";/);
+    assert.match(knip, /costume "\.\/assets\/Cat\/_\.svg" as "\|";/);
+    assert.match(knip, /costume "\.\/assets\/Cat\/__2\.svg" as "_";/);
+    assert.match(knip, /costume "\.\/assets\/Cat\/__3\.svg" as "\/";/);
+    assert.match(knip, /looks\.switchCostume\("my cat"\);/);
     assert.match(knip, /looks\.switchBackdrop\(looks\.Backdrop\.NEXT\);/);
-    assert.doesNotMatch(knip, /my cat/);
     const { errors, sb3 } = compileToSb3(knip, { path: "/pkg/main.knip", readAsset: (s) => pkg[s.replace(/^\.\//, "")] ?? null });
     assert.ok(sb3, errors.map((e) => e.message).join("\n"));
+    const rebuilt = JSON.parse(strFromU8(unzipSync(sb3)["project.json"]!)).targets.find((t: { isStage: boolean }) => !t.isStage);
+    assert.deepEqual(rebuilt.costumes.map((c: { name: string }) => c.name), names);
+});
+
+test("a sprite whose name isn't an identifier keeps it, since blocks look sprites up by name", () => {
+    const files = unzipSync(build(`sprite Text { events.onFlag() { looks.say(Str(sensing.getProperty("x position", "Text"))); } }`));
+    const project = JSON.parse(strFromU8(files["project.json"]!));
+    project.targets[1].name = "Text & Cloud";
+    files["project.json"] = strToU8(JSON.stringify(project).replace(/"Text"/g, '"Text & Cloud"'));
+    const pkg = unzipSync(decompileSb3ToKpkg(zipSync(files)));
+    const knip = strFromU8(pkg["main.knip"]!);
+    assert.match(knip, /sprite Text_Cloud as "Text & Cloud" \{/);
+    const { errors, sb3 } = compileToSb3(knip, { path: "/pkg/main.knip", readAsset: (s) => pkg[s.slice(2)] ?? null });
+    assert.ok(sb3, errors.map((e) => e.message).join("\n"));
+    assert.equal(JSON.parse(strFromU8(unzipSync(sb3)["project.json"]!)).targets[1].name, "Text & Cloud");
+});
+
+test("a cloud variable comes back as `cloud`, keeping its exact name and flag", () => {
+    const files = unzipSync(build(`sprite Cat { }`));
+    const project = JSON.parse(strFromU8(files["project.json"]!));
+    project.targets[0].variables = { c1: ["☁ PLAYER 1", 0, true], c2: ["☁ score", 0, true] };
+    files["project.json"] = strToU8(JSON.stringify(project));
+    const knip = strFromU8(unzipSync(decompileSb3ToKpkg(zipSync(files)))["main.knip"]!);
+    assert.match(knip, /public cloud PLAYER_1 as "PLAYER 1": any = 0;/);
+    assert.match(knip, /public cloud score: any = 0;/);
+    const { errors, sb3 } = compileToSb3(knip, { path: "/pkg/main.knip", readAsset: (s) => unzipSync(decompileSb3ToKpkg(zipSync(files)))[s.slice(2)] ?? null });
+    assert.ok(sb3, errors.map((e) => e.message).join("\n"));
+    const stage = JSON.parse(strFromU8(unzipSync(sb3)["project.json"]!)).targets[0];
+    assert.deepEqual(Object.values(stage.variables), [["☁ PLAYER 1", 0, true], ["☁ score", 0, true]]);
 });
 
 test("turn left becomes a negated turn", () => {

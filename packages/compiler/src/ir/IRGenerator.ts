@@ -91,6 +91,8 @@ export class IRGenerator {
     private readonly buildsScopes = new Map<Signature, ModuleScope>();
     /** A module's never-written literals, which need no variable. */
     private moduleFolds = new Map<string, string | number | boolean>();
+    /** Katnip name => Scratch name, for globals declared `cloud` or `as "..."`. */
+    private readonly scratchNames = new Map<string, string>();
 
     /** Vstack slots pushed and not yet popped: one list name per slot, in push order. */
     private readonly pending: string[] = [];
@@ -193,13 +195,15 @@ export class IRGenerator {
      */
     private declareModules(): void {
         const emitted = new Map<VariableDeclarationNode, string>();
+        // A Scratch-named variable is looked up (or, cloud, written) Scratch-side, so it never folds
         const folds = (decl: VariableDeclarationNode): boolean =>
+            scratchNameOf(decl) === undefined &&
             decl.initializer?.type === "Literal" && !this.analyzer.writtenVars.has(decl);
         const prefixes = this.analyzer.modules.map((module) => {
             const prefix = `${this.mangle(module.namespace)}.`;
             for (const stmt of module.ast.body) {
                 if (stmt.type === "StructDeclaration") this.structs.set(stmt.name, stmt.fields);
-                if (stmt.type === "VariableDeclaration") emitted.set(stmt, `${prefix}${stmt.name}`);
+                if (stmt.type === "VariableDeclaration") emitted.set(stmt, scratchNameOf(stmt) ?? `${prefix}${stmt.name}`);
             }
             return prefix;
         });
@@ -261,8 +265,11 @@ export class IRGenerator {
     }
 
     private lowerSprite(node: SpriteDeclarationNode): void {
+        const name = node.scratchName ?? node.name;
+        if (this.program.sprites.some((s) => s.name === name))
+            throw new KatnipError("IR", `two sprites are named '${name}'; each sprite in a build needs its own name`, spanOf(node));
         this.sprite = {
-            name: node.name,
+            name,
             costumes: [],
             sounds: [],
             scripts: [],
@@ -1390,7 +1397,7 @@ export class IRGenerator {
     }
 
     private local(name: string): string {
-        return this.temps.get(name) ?? this.renamed.get(name) ?? name;
+        return this.temps.get(name) ?? this.renamed.get(name) ?? this.scratchNames.get(name) ?? name;
     }
 
     /**
@@ -1399,6 +1406,13 @@ export class IRGenerator {
      */
     private emittedName(node: VariableDeclarationNode): string {
         const { name } = node;
+        const scratch = scratchNameOf(node);
+        if (scratch !== undefined) {
+            // A sprite's own member or a module's private one is reached through that scope's renames; a global everywhere
+            if (this.sprite && !isPublicVar(node)) this.renamed.set(name, scratch);
+            else if (!this.modulePrefix) this.scratchNames.set(name, scratch);
+            return scratch;
+        }
         if (this.modulePrefix) return `${this.modulePrefix}${name}`;
         if (isPublicVar(node)) return name;
         return this.spriteName(name);
@@ -1873,6 +1887,10 @@ export class IRGenerator {
         return result;
     }
 }
+
+/** The Scratch name a declaration asks for: ☁-prefixed when cloud (which is what makes Scratch sync it), else its `as` name. */
+const scratchNameOf = (node: VariableDeclarationNode): string | undefined =>
+    node.cloud ? `☁ ${node.scratchName ?? node.name}` : node.scratchName;
 
 /** Initial list contents, or null when an element needs blocks to build and the column must be filled at runtime. */
 function unrollRepeat(init: ExpressionNode | null): ExpressionNode | null {

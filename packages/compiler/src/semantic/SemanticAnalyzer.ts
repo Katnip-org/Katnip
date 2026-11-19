@@ -671,6 +671,18 @@ export class SemanticAnalyzer {
         this.declare({ kind: "struct", name: node.name, declNode: node, fields: node.fields }, node);
     }
 
+    private cloudVars = 0;
+
+    /** Scratch syncs only stage variables, holding numbers, and at most 10 of them. */
+    private checkCloud(node: VariableDeclarationNode, type: InternalType | null): void {
+        if (this.current.kind !== "global")
+            this.error(`'${node.name}' can't be cloud: Scratch only syncs stage variables, so declare it at the top of a file`, node);
+        if (type && type.kind !== "unknown" && !(type.kind === "primitive" && type.name === "num"))
+            this.error(`Cloud variable '${node.name}' must be num or any: Scratch's cloud only stores numbers`, node);
+        if (++this.cloudVars === 11)
+            this.error(`'${node.name}' is an 11th cloud variable; Scratch syncs only 10 per project (TurboWarp allows more)`, node, undefined, "warning");
+    }
+
     private hoistSprite(node: SpriteDeclarationNode): void {
         this.declare({ kind: "sprite", name: node.name, declNode: node }, node);
     }
@@ -717,6 +729,10 @@ export class SemanticAnalyzer {
                             `Variable '${node.name}' of type '${typeToString(varType)}' cannot be initialized with value of type '${typeToString(initType)}'`,
                     );
                 }
+
+                if (node.cloud) this.checkCloud(node, varType ?? initType);
+                else if (node.scratchName?.startsWith("☁"))
+                    this.error(`'${node.name}' has a cloud name; write 'cloud' after '${node.access}' instead, and the name without the ☁`, node);
 
                 // A `public` member was already hoisted into the file scope above; the sprite does not own it.
                 const hoisted = this.current.kind === "sprite" && isPublicVar(node);

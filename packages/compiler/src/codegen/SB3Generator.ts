@@ -265,7 +265,8 @@ export class SB3Generator {
     private declare(target: Target, variables: Map<string, Scalar>, lists: Map<string, Scalar[]>): void {
         for (const [name, value] of variables) {
             const id = this.generateID("var");
-            target.variables[id] = [name, value];
+            // The analyzer only lets a `cloud` declaration carry the ☁ name, and only on the stage
+            target.variables[id] = target.isStage && name.startsWith("☁ ") ? [name, value, true] : [name, value];
             this.varIDs.set(name, id);
         }
         for (const [name, contents] of lists) {

@@ -97,6 +97,8 @@ const assetFileName = (name: string) => name.replace(/[\\/:*?"<>|\s]/g, "_");
 
 const ASSET_MENUS = new Set(["looks_costume", "looks_backdrops", "sound_sounds_menu"]);
 
+const text = (lines: string[]) => lines.join("\n").replace(/^\n+/, "") + "\n";
+
 function identifier(name: string): string {
     const cleaned = name.trim().replace(/[^A-Za-z0-9_]+/g, "_");
     return /^[0-9]/.test(cleaned) ? `_${cleaned}` : cleaned;
@@ -136,25 +138,38 @@ export class Decompiler {
     private params = new Map<string, { ident: string; ty: Ty }>();
     private inProc = false;
     private notes: string[] = [];
+    /** Variable names a `[var] of [sprite]` block reads by name. */
+    private lookedUp = new Set<string>();
     /** Asset files the emitted source points at: path relative to the .knip, md5ext inside the sb3. */
     assets: { path: string; md5ext: string }[] = [];
 
-    /** Asset declarations only make sense when the asset files ship alongside the source. */
-    constructor(private withAssets = false) {}
+    /** Asset declarations only make sense when the asset files ship alongside the source: pass the sb3's files to emit them. */
+    constructor(private files?: Record<string, Uint8Array>) {}
 
     decompile(project: Sb3Project): string {
+        const { globals, stage, sprites } = this.sections(project);
+        return text([...globals, ...[stage, ...sprites.map((s) => s.lines)].flatMap((lines) => (lines.length ? ["", ...lines] : []))]);
+    }
+
+    /** The stage's variable declarations, the `stage {}` block (empty when it holds nothing), and each sprite's block, in project order. */
+    private sections(project: Sb3Project): { globals: string[]; stage: string[]; sprites: { name: string; lines: string[] }[] } {
         const stage = project.targets.find((t) => t.isStage);
         const sprites = project.targets.filter((t) => !t.isStage);
-        const out: string[] = [];
+        this.lookedUp = new Set(project.targets.flatMap((t) => Object.values(t.blocks)
+            .filter((b): b is Block => isBlock(b) && b.opcode === "sensing_of")
+            .map((b) => String(b.fields.PROPERTY?.[0] ?? ""))));
+        const globals: string[] = [];
+        const stageLines: string[] = [];
+        const spriteSections: { name: string; lines: string[] }[] = [];
 
         if (stage) {
-            out.push(...this.declare(stage, "public", this.globalVars, this.globalLists));
+            globals.push(...this.declare(stage, "public", this.globalVars, this.globalLists));
             this.vars = this.globalVars;
             this.lists = this.globalLists;
             const assets = this.assetLines(stage, "stage");
             const body = this.target(stage);
             if (assets.length && body.length) assets.push("");
-            if (assets.length || body.length) out.push("", "stage {", ...assets, ...body, "}");
+            if (assets.length || body.length) stageLines.push("stage {", ...assets, ...body, "}");
         }
 
         for (const sprite of sprites) {
@@ -169,20 +184,34 @@ export class Decompiler {
             const body = this.target(sprite);
             if (declarations.length && body.length) declarations.push("");
 
-            out.push("", `sprite ${name} {`, ...declarations, ...body, "}");
+            // Blocks find sprites by name (clone of, go to, touching, [x] of), so a cleaned-up name keeps the real one
+            const as = name === sprite.name ? "" : ` as ${quote(sprite.name)}`;
+            spriteSections.push({ name, lines: [`sprite ${name}${as} {`, ...declarations, ...body, "}"] });
         }
-        return out.join("\n").replace(/^\n+/, "") + "\n";
+        return { globals, stage: stageLines, sprites: spriteSections };
     }
 
     private assetLines(target: Target, folder: string): string[] {
         const lines: string[] = [];
-        if (!this.withAssets) return lines;
+        if (!this.files) return lines;
+        const taken = new Set<string>(); // lowercased: Windows and macOS treat A.svg and a.svg as one file
         for (const [kind, list] of [["costume", target.costumes], ["sound", target.sounds]] as const) {
             for (const asset of list) {
-                // The compiler names an asset after its file stem, so the file carries the Scratch name
-                const path = `./assets/${folder}/${assetFileName(asset.name)}.${asset.dataFormat}`;
-                this.assets.push({ path, md5ext: asset.md5ext ?? `${asset.assetId}.${asset.dataFormat}` });
-                lines.push(`${INDENT}${kind} "${path}";`);
+                const md5ext = asset.md5ext ?? `${asset.assetId}.${asset.dataFormat}`;
+                // Scratch loads a project whose zip lacks an asset, so a decompile shouldn't refuse one either
+                if (!this.files[md5ext]) {
+                    lines.push(`${INDENT}# missing from the sb3: ${kind} ${quote(asset.name)}`);
+                    continue;
+                }
+                // Names like "|" or "my cat" can't be file names, and two can clean up the same, so each file gets its own
+                // stem and `as` keeps the exact name, which scripts may build at runtime (a font's `letter i of text`)
+                const base = assetFileName(asset.name) || "_";
+                let stem = base;
+                for (let n = 2; taken.has(`${stem}.${asset.dataFormat}`.toLowerCase()); n++) stem = `${base}_${n}`;
+                taken.add(`${stem}.${asset.dataFormat}`.toLowerCase());
+                const path = `./assets/${folder}/${stem}.${asset.dataFormat}`;
+                this.assets.push({ path, md5ext });
+                lines.push(`${INDENT}${kind} "${path}"${stem === asset.name ? "" : ` as ${quote(asset.name)}`};`);
             }
         }
         return lines;
@@ -190,10 +219,14 @@ export class Decompiler {
 
     private declare(target: Target, access: string, vars: Map<string, string>, lists: Map<string, string>): string[] {
         const lines: string[] = [];
-        for (const [id, [name, value]] of Object.entries(target.variables)) {
-            const ident = this.scope.claim(name);
+        for (const [id, [name, value, isCloud]] of Object.entries(target.variables)) {
+            // The cloud server keys data by the exact name, and `[var] of [sprite]` looks it up by name, so those keep theirs
+            const cloud = target.isStage && (isCloud === true || name.startsWith("☁"));
+            const scratch = cloud ? name.replace(/^☁\s*/, "") : name;
+            const ident = this.scope.claim(scratch);
+            const keep = (cloud || this.lookedUp.has(name)) && ident !== scratch ? ` as ${quote(scratch)}` : "";
             vars.set(id, ident);
-            lines.push(`${access} ${ident}: any = ${scalarLit(value).code};`);
+            lines.push(`${access} ${cloud ? "cloud " : ""}${ident}${keep}: any = ${scalarLit(value).code};`);
         }
         for (const [id, [name, values]] of Object.entries(target.lists)) {
             const ident = this.scope.claim(name);
@@ -611,7 +644,7 @@ export class Decompiler {
             const member = e.members.find((m) => String(m.value) === value);
             if (member) return atom(`${e.qualified}.${member.name}`, "any");
         }
-        if (asset && this.withAssets) return strLit(assetFileName(value));
+        if (asset) return strLit(value); // assets keep their exact Scratch names (see assetLines)
         if (!takesText(param.type)) this.notes.push(`option '${value}' for ${param.name}`);
         return strLit(value);
     }

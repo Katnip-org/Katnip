@@ -200,6 +200,10 @@ export interface VariableDeclarationNode extends NodeBase {
     type: "VariableDeclaration";
     access: VariableDeclarationType;
     name: string;
+    /** `public cloud x: num`: a Scratch cloud variable, synced to every viewer. Its Scratch name gets the ☁ prefix. */
+    cloud?: boolean;
+    /** `public x as "my x": num`: the name Scratch shows and looks up, when it isn't `name`. */
+    scratchName?: string;
     varType: TypeNode | null;
     initializer: ExpressionNode | null;
 }
@@ -229,6 +233,8 @@ export interface SwitchDeclarationNode extends NodeBase {
 export interface SpriteDeclarationNode extends BlockStatementBase {
   type: "SpriteDeclaration";
   name: string;
+  /** `sprite Text as "Text & Cloud"`: the name Scratch shows and looks the sprite up by, when it isn't `name`. */
+  scratchName?: string;
 }
 
 export interface ImportDeclarationNode extends NodeBase {

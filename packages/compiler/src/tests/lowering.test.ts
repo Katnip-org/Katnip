@@ -673,6 +673,27 @@ test("a sprite in an imported file is an error, not silently dropped", () => {
     assert.match(buildErrors(main, { "lib.knip": `sprite B { }` }).join(), /sprite can only be declared/);
 });
 
+test("`as` gives a variable its Scratch name, and every use follows it", () => {
+    const main = `public x as "my x": num = 1;\npublic cloud hi: num = 0;\nsprite A { private y as "my y": num = 2; events.onFlag() { x += y; hi = x; looks.say(Str(x)); } }`;
+    assert.deepEqual(buildErrors(main, {}), []);
+    assert.deepEqual(run(main), [3]);
+    const { ir } = compileToIR(main);
+    assert.deepEqual([...ir!.variables.keys()].sort(), ["my x", "☁ hi"]);
+    assert.deepEqual([...ir!.sprites[0]!.variables.keys()], ["my y"]);
+});
+
+test("a cloud variable must be a stage variable holding numbers, and is never folded away", () => {
+    assert.match(buildErrors(`sprite A { private cloud c: num = 0; }`, {}).join(), /Scratch only syncs stage variables/);
+    assert.match(buildErrors(`public cloud c: str = "";\nsprite A { }`, {}).join(), /must be num or any/);
+    assert.match(buildErrors(`public x as "☁ x": num = 0;\nsprite A { }`, {}).join(), /write 'cloud'/);
+    // Only the server writes it: in a namespaced module it would otherwise fold to its initializer
+    const { ir } = compileToIR(`import "./net.knip";\nsprite A { events.onFlag() { looks.say(Str(net.inbox)); } }`, withFiles({ "net.knip": `public cloud inbox: num = 0;` }));
+    assert.ok(ir!.variables.has("☁ inbox"));
+    const many = Array.from({ length: 11 }, (_, i) => `public cloud c${i}: num = 0;`).join("\n");
+    const warnings = compileToIR(`${many}\nsprite A { }`).errors.filter((e) => e.severity === "warning").map((e) => e.message);
+    assert.match(warnings.join(), /11th cloud variable/);
+});
+
 test("one struct name with two shapes across files is an error; the same shape is fine", () => {
     const one = `struct P { x: num = 0 } public proc f() -> void { }`;
     const other = `struct P { y: num = 0 } public proc g() -> void { }`;
