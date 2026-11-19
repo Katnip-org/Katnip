@@ -51,7 +51,7 @@ import {
     type TypevarBindings,
 } from "./InternalTypes.js";
 import type { StdlibModule } from "./StdlibLoader.js";
-import type { ImportedModule } from "./ModuleLoader.js";
+import { importedError, spritesOf, type ImportedModule } from "./ModuleLoader.js";
 import { COSTUME_FORMATS, SOUND_FORMATS } from "../codegen/SB3TypeDefs.js";
 
 /** A call argument after its type has been inferred, keeping the node for error locations. */
@@ -355,22 +355,30 @@ export class SemanticAnalyzer {
     readonly importedMembers = new Map<MemberExpressionNode, VariableDeclarationNode>();
     /** Module variables something assigns to, which therefore can't fold to their initializer. */
     readonly writtenVars = new Set<unknown>();
+    /** Source paths of files imported `as *` anywhere: their public variables keep plain names, and their sprites join the build. */
+    readonly globbed = new Set<string>();
 
     /**
-     * Binds imported modules as namespaces in the current scope.
+     * Binds imported modules in the current scope: as a namespace, or with `as *` each public name directly.
      * Call before analyze(); each module is analyzed once, however many files import it.
      */
     loadImports(modules: ImportedModule[]): void {
         for (const module of modules) {
-            this.declare(
-                {
-                    kind: "namespace",
-                    name: module.namespace,
-                    declNode: module.importNode,
-                    scope: this.moduleScope(module),
-                },
-                module.importNode,
-            );
+            const facade = this.moduleScope(module);
+            if (module.glob) {
+                this.globbed.add(module.sourcePath);
+                for (const symbols of facade.entries().values())
+                    for (const sym of symbols) {
+                        // The same symbol reached by two imports is one declaration, not a clash
+                        if (this.current.lookupLocal(sym.name)?.includes(sym)) continue;
+                        const clash = this.current.declare(sym);
+                        if (clash) this.error(`'${sym.name}' from '${module.sourcePath}' clashes with a name already in this scope`, module.importNode);
+                    }
+                continue;
+            }
+            if (spritesOf(module.ast).length)
+                this.error(`'${module.sourcePath}' declares sprites, so import it with 'as *' to add them to the build`, module.importNode);
+            this.declare({ kind: "namespace", name: module.namespace, declNode: module.importNode, scope: facade }, module.importNode);
         }
     }
 
@@ -398,8 +406,6 @@ export class SemanticAnalyzer {
         this.loadImports(module.imports);
         for (const stmt of module.ast.body) if (stmt.type === "VariableDeclaration") this.moduleVars.add(stmt);
         this.hoist(module.ast.body);
-        for (const stmt of module.ast.body)
-            if (stmt.type === "SpriteDeclaration") this.error("a sprite can only be declared in the file being built", stmt);
         for (const stmt of module.ast.body) {
             if (stmt.type !== "ProcedureDeclaration") continue;
             const sig = this.procSignatures.get(stmt);
@@ -418,18 +424,14 @@ export class SemanticAnalyzer {
         this.current = savedScope;
         this.currentReturnType = savedReturnType;
 
-        // Only `public` declarations cross the file boundary. Imported modules cannot be re-exported
+        // Only the file's own `public` declarations cross its boundary; what it imported `as *` isn't re-exported
+        const own = new Set<unknown>(module.ast.body.flatMap((stmt) => (stmt.type === "SpriteDeclaration" ? [stmt, ...stmt.body.body] : [stmt])));
         for (const symbols of inner.entries().values())
             for (const sym of symbols)
-                if ((sym.declNode as { access?: string }).access === "public") facade.declare(sym);
+                if (own.has(sym.declNode) && (sym.declNode as { access?: string }).access === "public") facade.declare(sym);
 
-        // The imported file's own errors carry its line numbers, so they cannot be shown against this file. Surface first.
-        const [first] = module.reporter.getErrors();
-        if (first)
-            this.error(
-                `Imported file '${module.sourcePath}' has errors: ${first.message} (line ${first.location?.line ?? "?"})`,
-                module.importNode,
-            );
+        // The imported file's own errors carry its line numbers, so they are shown at the import, naming file and line
+        for (const err of module.reporter.getErrors()) this.reporter.add(importedError(module, err));
 
         return facade;
     }

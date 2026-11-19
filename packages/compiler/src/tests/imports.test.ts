@@ -114,7 +114,7 @@ test("an importing file's symbols are invisible inside the module", () => {
         errorsOf(`import "./a.knip";\npublic private shared: num = 1;`, {
             "/proj/a.knip": `public proc f() -> num { return shared; }`,
         }),
-        /has errors/,
+        /\/proj\/a\.knip:1:\d+: 'shared' is not defined/,
     );
 });
 

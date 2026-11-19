@@ -12,11 +12,17 @@ export function decompileProject(project: Sb3Project): string {
     return new Decompiler().decompile(project);
 }
 
-/** Decompiles .sb3 bytes to a .kpkg: a zip of main.knip plus every costume and sound under assets/. */
-export function decompileSb3ToKpkg(sb3: Uint8Array): Uint8Array {
+/**
+ * Decompiles .sb3 bytes to a .kpkg: a zip of main.knip plus every costume and sound under assets/.
+ * With `split`, each sprite gets its own `<Sprite>.knip`, which main.knip imports.
+ */
+export function decompileSb3ToKpkg(sb3: Uint8Array, options: { split?: boolean } = {}): Uint8Array {
     const files = unzipSync(sb3);
     const decompiler = new Decompiler(files);
-    const pkg: Zippable = { "main.knip": strToU8(decompiler.decompile(readProject(files))) };
+    const project = readProject(files);
+    const sources = options.split ? decompiler.decompileSplit(project) : { "main.knip": decompiler.decompile(project) };
+    const pkg: Zippable = {};
+    for (const [name, source] of Object.entries(sources)) pkg[name] = strToU8(source);
     for (const { path, md5ext } of decompiler.assets) pkg[path.slice(2)] = files[md5ext]!;
     return zipSync(pkg);
 }

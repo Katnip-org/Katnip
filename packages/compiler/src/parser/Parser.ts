@@ -808,7 +808,7 @@ export class Parser {
         };
     }
 
-    /** Parses `import "./thing.knip";`, `import "../sub/thing.knip" as thing;`, or `costume "./a.svg" as "a b";` */
+    /** Parses `import "./thing.knip";`, `import "../sub/thing.knip" as thing;`, `import "./g.knip" as *;`, or `costume "./a.svg" as "a b";` */
     private parseImportLike(type: "import" | "costume" | "sound"): StatementNode {
         const keyword = this.consume({ type: "Identifier", value: type}, `Expected ${type} keyword`);
         const specifier = this.consume({ type: "String" }, `Expected a quoted path after '${type}'`);
@@ -816,11 +816,14 @@ export class Parser {
         let alias: string | undefined;
         if (this.checkToken("value", ["as"])) {
             this.advance();
-            if (type !== "import" && this.checkToken("type", ["String"])) {
+            if (type === "import" && this.checkToken("type", [UnitTokenType.Asterisk])) {
+                this.advance();
+                alias = "*"; // no namespace: the file's public names join this one's
+            } else if (type !== "import" && this.checkToken("type", ["String"])) {
                 alias = this.consume({ type: "String" }, "Expected a quoted name after 'as'").token.value; // any Scratch name
             } else {
                 alias = this.consume({ type: "Identifier" }, type === "import"
-                    ? "Expected a namespace name after 'as'"
+                    ? "Expected a namespace name or '*' after 'as'"
                     : "Expected a name after 'as'").token.value;
             }
         }

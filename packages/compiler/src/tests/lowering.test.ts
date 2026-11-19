@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { strFromU8, unzipSync } from "fflate";
-import { compileToIR, compileToSb3 } from "../index.js";
+import { checkSource, compileToIR, compileToSb3 } from "../index.js";
 import type { IRExpr, IRProc, IRProgram, IRStmt } from "../ir/IRNode.js";
 
 class Stop extends Error {}
@@ -668,9 +668,40 @@ test("an error lowering a module's proc names that module's file", () => {
     assert.match(message!, /lib\.knip:4:/);
 });
 
-test("a sprite in an imported file is an error, not silently dropped", () => {
-    const main = `import "./lib.knip"; sprite A { }`;
-    assert.match(buildErrors(main, { "lib.knip": `sprite B { }` }).join(), /sprite can only be declared/);
+/** The globals file and one sprite file, laid out the way a split decompile writes them. */
+const globFiles = {
+    "globals.knip": `public g: num = 5;\npublic seen: list<any> = [];\nprivate secret: num = 1;\npublic proc bump() -> void { secret += 1; g += secret; }`,
+    "lib.knip": `public proc two(@lower = "builds") -> num { return 2; }`,
+    "cat.knip": `import "./globals.knip" as *;\nimport "./lib.knip";\nsprite Cat { events.onFlag() { bump(); g += lib.two(); seen.add(g); looks.say(Str(g)); } }`,
+};
+const globMain = `import "./globals.knip" as *;\nimport "./cat.knip" as *;\nstage { events.onFlag() { g += 0; } }`;
+
+test("import as * brings a file's public names in unprefixed, and its sprites into the build", () => {
+    assert.deepEqual(buildErrors(globMain, globFiles), []);
+    assert.deepEqual(run(globMain, globFiles), [9]);
+    const { ir } = compileToIR(globMain, withFiles(globFiles));
+    // Public names stay plain stage variables, never folded; a private one keeps its file's prefix
+    assert.deepEqual([...ir!.variables.keys()].sort(), ["g", "globals.secret"]);
+    assert.ok(ir!.lists.has("seen"));
+    assert.deepEqual(ir!.sprites.map((s) => s.name), ["Cat", "stage"]);
+});
+
+test("a file imported as * checks on its own, at its own line numbers", () => {
+    const options = { ...withFiles(globFiles), path: "/p/cat.knip" };
+    assert.deepEqual(checkSource(globFiles["cat.knip"], options).map((e) => e.message), []);
+    const [err] = checkSource(`import "./globals.knip" as *;\nsprite Cat {\n    events.onFlag() { nope = 1; } }`, options);
+    assert.equal(err?.location?.line, 3);
+});
+
+test("as * doesn't re-export, clashes are errors, and sprites need it", () => {
+    // main reaches g through both globals.knip and cat.knip, which itself imports globals.knip: one declaration
+    const twice = `import "./globals.knip" as *;\nimport "./cat.knip" as *;\nimport "./globals.knip" as *;`;
+    assert.deepEqual(buildErrors(twice, globFiles), []);
+    assert.match(buildErrors(`import "./globals.knip" as *;\npublic g: num = 1;`, globFiles).join(), /'g' is already declared/);
+    const other = { ...globFiles, "other.knip": `public g: num = 9;`, "dog.knip": `import "./other.knip" as *;\nsprite Dog { }` };
+    assert.match(buildErrors(`import "./cat.knip" as *;\nimport "./dog.knip" as *;`, other).join(), /'g' is public in both/);
+    assert.match(buildErrors(`import "./cat.knip";`, globFiles).join(), /declares sprites, so import it with 'as \*'/);
+    assert.match(buildErrors(`import "./cat.knip" as *;\nsprite Cat { }`, globFiles).join(), /two sprites are named 'Cat'/);
 });
 
 test("`as` gives a variable its Scratch name, and every use follows it", () => {
@@ -692,6 +723,13 @@ test("a cloud variable must be a stage variable holding numbers, and is never fo
     const many = Array.from({ length: 11 }, (_, i) => `public cloud c${i}: num = 0;`).join("\n");
     const warnings = compileToIR(`${many}\nsprite A { }`).errors.filter((e) => e.severity === "warning").map((e) => e.message);
     assert.match(warnings.join(), /11th cloud variable/);
+});
+
+test("every error in an imported file is shown at the import, naming its file and line", () => {
+    const errors = buildErrors(`import "./cat.knip" as *;`, { "cat.knip": `sprite Cat {\n    events.onFlag() { nope = 1; }\n    events.onFlag() { nah = 1; }\n}` });
+    assert.equal(errors.length, 2);
+    assert.match(errors[0]!, /^\/p\/cat\.knip:2:\d+: /);
+    assert.match(errors[1]!, /^\/p\/cat\.knip:3:\d+: /);
 });
 
 test("one struct name with two shapes across files is an error; the same shape is fine", () => {

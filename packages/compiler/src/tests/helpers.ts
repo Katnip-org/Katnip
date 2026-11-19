@@ -45,9 +45,7 @@ export function compile(
     const analyzer = new SemanticAnalyzer(reporter, logger);
     if (stdlib) analyzer.loadStdlib(loadStdlibModules(logger));
     if (files)
-        analyzer.loadImports(
-            loadImports(ast, ENTRY_PATH, virtualResolver(files), reporter, logger),
-        );
+        analyzer.loadImports(loadImports(ast, ENTRY_PATH, virtualResolver(files), reporter, logger));
     analyzer.analyze(ast);
     return { ast, reporter, analyzer };
 }

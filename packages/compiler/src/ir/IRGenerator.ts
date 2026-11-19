@@ -23,6 +23,7 @@ import type {
     VariableDeclarationNode,
 } from "../parser/AST-nodes.js";
 import type { SemanticAnalyzer } from "../semantic/SemanticAnalyzer.js";
+import { spritesOf, type ImportedModule } from "../semantic/ModuleLoader.js";
 import { KatnipError } from "../utils/ErrorReporter.js";
 import type { ReturnMethod, Signature } from "../semantic/SymbolTable.js";
 import {
@@ -91,6 +92,10 @@ export class IRGenerator {
     private readonly buildsScopes = new Map<Signature, ModuleScope>();
     /** A module's never-written literals, which need no variable. */
     private moduleFolds = new Map<string, string | number | boolean>();
+    /** Public variables of files imported `as *`: plain stage variables, by the file declaring them. */
+    private readonly plainVars = new Map<VariableDeclarationNode, ImportedModule>();
+    /** Each module's names, by source path, for lowering the sprites a file imported `as *` declares. */
+    private readonly fileScopes = new Map<string, ModuleScope>();
     /** Katnip name => Scratch name, for globals declared `cloud` or `as "..."`. */
     private readonly scratchNames = new Map<string, string>();
 
@@ -123,17 +128,25 @@ export class IRGenerator {
         this.declareModules();
         // Collected before any sprite is lowered, because a sprite may be declared ahead of the
         // global it shadows and its members still have to be renamed clear of it.
-        this.globalNames = new Set(
-            ast.body.flatMap((stmt) =>
+        this.globalNames = new Set([
+            ...[...this.plainVars.keys()].map((decl) => decl.name),
+            ...ast.body.flatMap((stmt) =>
                 stmt.type === "VariableDeclaration"
                     ? [stmt.name]
                     : stmt.type === "SpriteDeclaration"
                       ? stmt.body.body.filter(isPublicVar).map((member) => member.name)
                       : [],
             ),
-        );
+        ]);
         // Same reason: a sprite can index a global list declared below it
         for (const stmt of ast.body) if (stmt.type === "VariableDeclaration") this.declareMember(stmt);
+
+        // Sprites from files imported `as *`, each seeing its own file's names
+        for (const module of this.analyzer.modules) {
+            const scope = this.fileScopes.get(module.sourcePath);
+            if (!scope || !this.analyzer.globbed.has(module.sourcePath)) continue;
+            for (const stmt of spritesOf(module.ast)) this.inModule(scope, () => this.lowerSprite(stmt, scope.renamed));
+        }
 
         for (const stmt of ast.body) {
             switch (stmt.type) {
@@ -195,15 +208,27 @@ export class IRGenerator {
      */
     private declareModules(): void {
         const emitted = new Map<VariableDeclarationNode, string>();
-        // A Scratch-named variable is looked up (or, cloud, written) Scratch-side, so it never folds
+        // A plain stage variable is shared state anyone may write, Scratch-side included, so it never folds
         const folds = (decl: VariableDeclarationNode): boolean =>
-            scratchNameOf(decl) === undefined &&
+            !this.plainVars.has(decl) && scratchNameOf(decl) === undefined &&
             decl.initializer?.type === "Literal" && !this.analyzer.writtenVars.has(decl);
+        const plainOwners = new Map<string, string>();
         const prefixes = this.analyzer.modules.map((module) => {
             const prefix = `${this.mangle(module.namespace)}.`;
+            const globbed = this.analyzer.globbed.has(module.sourcePath);
             for (const stmt of module.ast.body) {
                 if (stmt.type === "StructDeclaration") this.structs.set(stmt.name, stmt.fields);
-                if (stmt.type === "VariableDeclaration") emitted.set(stmt, scratchNameOf(stmt) ?? `${prefix}${stmt.name}`);
+                if (stmt.type !== "VariableDeclaration") continue;
+                // A file imported `as *` shares its public variables under their own names, as globals
+                if (!globbed || !isPublicVar(stmt)) {
+                    emitted.set(stmt, scratchNameOf(stmt) ?? `${prefix}${stmt.name}`);
+                    continue;
+                }
+                const owner = plainOwners.get(stmt.name);
+                if (owner) throw new KatnipError("IR", `'${stmt.name}' is public in both '${owner}' and '${module.sourcePath}'; files imported 'as *' share one stage, so one has to be renamed`);
+                plainOwners.set(stmt.name, module.sourcePath);
+                this.plainVars.set(stmt, module);
+                emitted.set(stmt, scratchNameOf(stmt) ?? stmt.name);
             }
             return prefix;
         });
@@ -240,6 +265,7 @@ export class IRGenerator {
             }
 
             const scope: ModuleScope = { path: module.sourcePath, renamed, moduleFolds, listNames: this.listNames, structVars: this.structVars, structLists: this.structLists };
+            this.fileScopes.set(module.sourcePath, scope);
             for (const stmt of module.ast.body) {
                 if (stmt.type !== "ProcedureDeclaration") continue;
                 this.moduleScopes.set(stmt, scope);
@@ -264,7 +290,8 @@ export class IRGenerator {
         this.modulePrefix = "";
     }
 
-    private lowerSprite(node: SpriteDeclarationNode): void {
+    /** `renamed` seeds the sprite's names: its file's own variables, for a sprite from a file imported `as *`. */
+    private lowerSprite(node: SpriteDeclarationNode, renamed: ReadonlyMap<string, string> = new Map()): void {
         const name = node.scratchName ?? node.name;
         if (this.program.sprites.some((s) => s.name === name))
             throw new KatnipError("IR", `two sprites are named '${name}'; each sprite in a build needs its own name`, spanOf(node));
@@ -279,7 +306,7 @@ export class IRGenerator {
         };
         this.program.sprites.push(this.sprite);
         this.spriteInit = [];
-        this.renamed = new Map();
+        this.renamed = new Map(renamed);
         const listNames = new Map(this.listNames);
         const structVars = new Map(this.structVars);
         const structLists = new Map(this.structLists);
@@ -1410,10 +1437,10 @@ export class IRGenerator {
         if (scratch !== undefined) {
             // A sprite's own member or a module's private one is reached through that scope's renames; a global everywhere
             if (this.sprite && !isPublicVar(node)) this.renamed.set(name, scratch);
-            else if (!this.modulePrefix) this.scratchNames.set(name, scratch);
+            else if (!this.modulePrefix || this.plainVars.has(node)) this.scratchNames.set(name, scratch);
             return scratch;
         }
-        if (this.modulePrefix) return `${this.modulePrefix}${name}`;
+        if (this.modulePrefix && !this.plainVars.has(node)) return `${this.modulePrefix}${name}`;
         if (isPublicVar(node)) return name;
         return this.spriteName(name);
     }

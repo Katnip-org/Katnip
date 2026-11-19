@@ -8,7 +8,7 @@ import { Lexer } from "../lexer/Lexer.js";
 import { Parser } from "../parser/Parser.js";
 import { ErrorReporter, KatnipError } from "../utils/ErrorReporter.js";
 import { Logger } from "../utils/Logger.js";
-import type { AST, ImportDeclarationNode, NodeBase } from "../parser/AST-nodes.js";
+import type { AST, ImportDeclarationNode, SpriteDeclarationNode } from "../parser/AST-nodes.js";
 
 /**
  * Turns an import specifier into a module's identity and contents.
@@ -27,10 +27,12 @@ export type AssetReader = (specifier: string, fromPath: string) => Uint8Array | 
 /** Single `import` declaration after target file is fully parsed. */
 export interface ImportedModule {
     namespace: string;
+    /** `import "./x.knip" as *`: the file's public names join the importer's scope, and its sprites join the build. */
+    glob: boolean;
     ast: AST;
     reporter: ErrorReporter;
     sourcePath: string;
-    importNode: NodeBase;
+    importNode: ImportDeclarationNode;
     imports: ImportedModule[];
 }
 
@@ -42,6 +44,18 @@ export function specifierSpan(stmt: Pick<ImportDeclarationNode, "specifierLoc">)
     const { start, end } = stmt.specifierLoc;
     return { line: start.line, column: start.column, endLine: end.line, endColumn: end.column };
 }
+
+/**
+ * An imported file's error, located at the import (its line numbers can't be shown against the importer)
+ * and naming its own place as `path:line:col: message`, like the IR's.
+ */
+export function importedError(module: ImportedModule, err: KatnipError): KatnipError {
+    const at = err.location ? `:${err.location.line}:${err.location.column}` : "";
+    return new KatnipError(err.source, `${module.sourcePath}${at}: ${err.message}`, specifierSpan(module.importNode), err.severity, false);
+}
+
+/** The sprites (and `stage {}`) a file declares, which join the build when it is imported `as *`. */
+export const spritesOf = (ast: AST) => ast.body.filter((s): s is SpriteDeclarationNode => s.type === "SpriteDeclaration");
 
 function defaultNamespace(path: string): string {
     return path.split(/[\\/]/).pop()!.replace(/\.knip$/, "");
@@ -96,9 +110,12 @@ export function loadImports(
                 parsed.set(target.path, module);
             }
 
+            const glob = stmt.alias === "*";
             modules.push({
                 ...module,
-                namespace: stmt.alias ?? defaultNamespace(target.path),
+                glob,
+                // A glob import still names the file, to keep its private variables apart from other files' on the stage
+                namespace: (!glob && stmt.alias) || defaultNamespace(target.path),
                 sourcePath: target.path,
                 importNode: stmt,
             });

@@ -482,7 +482,7 @@ test("a module importing the entry file back is a direct cycle", () => {
             files: { "/proj/main.knip": main, "/proj/a.knip": `import "./main"; public v = 1;` },
         }).reporter,
     );
-    assert.match(errors, /Imported file '\/proj\/a\.knip' has errors: Circular import cycle through '\.\/main'/);
+    assert.match(errors, /\/proj\/a\.knip:1:\d+: Circular import cycle through '\.\/main'/);
 });
 
 test("!= is a comparison", () => {

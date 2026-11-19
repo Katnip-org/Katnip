@@ -151,6 +151,30 @@ export class Decompiler {
         return text([...globals, ...[stage, ...sprites.map((s) => s.lines)].flatMap((lines) => (lines.length ? ["", ...lines] : []))]);
     }
 
+    /**
+     * `globals.knip` with the stage's variables, one file per sprite, and `main.knip` with the stage block,
+     * each importing what it uses `as *`.
+     * @returns File name => source, all in one folder so asset paths stay `./assets/...`.
+     */
+    decompileSplit(project: Sb3Project): Record<string, string> {
+        const { globals, stage, sprites } = this.sections(project);
+        const files: Record<string, string> = {};
+        const header = globals.length ? [`import "./globals.knip" as *;`] : [];
+        if (globals.length) files["globals.knip"] = text(globals);
+
+        const taken = new Set(["main", "globals"]); // lowercased: Windows and macOS treat Cat.knip and cat.knip as one file
+        const imports = [...header];
+        for (const { name, lines } of sprites) {
+            let file = name;
+            for (let n = 2; taken.has(file.toLowerCase()); n++) file = `${name}${n}`;
+            taken.add(file.toLowerCase());
+            files[`${file}.knip`] = text([...header, ...(header.length ? [""] : []), ...lines]);
+            imports.push(`import "./${file}.knip" as *;`);
+        }
+        files["main.knip"] = text([...imports, ...(stage.length ? ["", ...stage] : [])]);
+        return files;
+    }
+
     /** The stage's variable declarations, the `stage {}` block (empty when it holds nothing), and each sprite's block, in project order. */
     private sections(project: Sb3Project): { globals: string[]; stage: string[]; sprites: { name: string; lines: string[] }[] } {
         const stage = project.targets.find((t) => t.isStage);

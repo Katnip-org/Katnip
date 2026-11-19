@@ -224,6 +224,35 @@ test("a .kpkg carries every costume and sound and rebuilds the same assets", () 
     assert.deepEqual(assetsOf(rebuilt), assetsOf(sb3));
 });
 
+test("a split .kpkg puts each sprite in its own file and rebuilds the same project", () => {
+    const sb3 = build(`public g: num = 1;\nsprite Cat { events.onFlag() { g += 1; } }\nsprite main { events.onFlag() { looks.say(Str(g)); } }`);
+    const pkg = unzipSync(decompileSb3ToKpkg(sb3, { split: true }));
+    const text = (name: string) => strFromU8(pkg[name]!);
+    // "main" is taken by the entry file, so that sprite's file gets a suffix
+    assert.deepEqual(Object.keys(pkg).filter((f) => f.endsWith(".knip")).sort(), ["Cat.knip", "globals.knip", "main.knip", "main2.knip"]);
+    assert.match(text("globals.knip"), /^public g: any = 1;/);
+    assert.match(text("main.knip"), /^import "\.\/globals\.knip" as \*;\nimport "\.\/Cat\.knip" as \*;\nimport "\.\/main2\.knip" as \*;\n/);
+    assert.match(text("main2.knip"), /^import "\.\/globals\.knip" as \*;\n\nsprite main \{/);
+    // Each sprite file stands on its own
+    const own = (name: string) => checkSource(text(name), {
+        path: `/pkg/${name}`,
+        resolve: (specifier) => (pkg[specifier.slice(2)] ? { path: `/pkg/${specifier.slice(2)}`, source: text(specifier.slice(2)) } : null),
+        readAsset: (specifier) => pkg[specifier.replace(/^\.\//, "")] ?? null,
+    }).filter((e) => e.severity === "error");
+    assert.deepEqual(own("Cat.knip"), []);
+
+    const { errors, sb3: rebuilt } = compileToSb3(text("main.knip"), {
+        path: "/pkg/main.knip",
+        resolve: (specifier) => (pkg[specifier.slice(2)] ? { path: `/pkg/${specifier.slice(2)}`, source: text(specifier.slice(2)) } : null),
+        readAsset: (specifier) => pkg[specifier.replace(/^\.\//, "")] ?? null,
+    });
+    assert.ok(rebuilt, errors.map((e) => e.message).join("\n"));
+    const targetsOf = (bytes: Uint8Array) => JSON.parse(strFromU8(unzipSync(bytes)["project.json"]!)).targets
+        .map((t: { name: string; variables: Record<string, [string]> }) => [t.name, Object.values(t.variables).map((v) => v[0])]);
+    // Same targets, and the stage keeps `g` under its own name
+    assert.deepEqual(targetsOf(rebuilt), targetsOf(sb3));
+});
+
 test("an asset missing from the sb3 is noted and skipped, not fatal", () => {
     const files = unzipSync(build(`sprite Cat { events.onFlag() { looks.show(); } }`));
     const project = JSON.parse(strFromU8(files["project.json"]!));
