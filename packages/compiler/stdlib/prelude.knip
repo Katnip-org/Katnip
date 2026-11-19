@@ -8,10 +8,20 @@ enum StopType { ALL = "all", THIS_SCRIPT = "this script", OTHER_SCRIPTS_IN_SPRIT
 proc wait(@opcode = "control_wait", secs: num) -> void {}
 proc stop(@opcode = "control_stop", stop_option: StopType = StopType.ALL) -> void {}
 
+# Scratch senses "enter" and any single character, not only the menu's keys.
+# The named keys after the punctuation are TurboWarp's; vanilla Scratch never reports them pressed.
 enum Key { SPACE = "space", LEFT_ARROW = "left arrow", RIGHT_ARROW = "right arrow", UP_ARROW = "up arrow", DOWN_ARROW = "down arrow", ANY = "any",
+            ENTER = "enter",
             a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, v, w, x, y, z,
             NUM_0 = "0", NUM_1 = "1", NUM_2 = "2", NUM_3 = "3", NUM_4 = "4",
-            NUM_5 = "5", NUM_6 = "6", NUM_7 = "7", NUM_8 = "8", NUM_9 = "9" }
+            NUM_5 = "5", NUM_6 = "6", NUM_7 = "7", NUM_8 = "8", NUM_9 = "9",
+            BACKTICK = "`", TILDE = "~", EXCLAMATION = "!", AT = "@", HASH = "#", DOLLAR = "$", PERCENT = "%", CARET = "^",
+            AMPERSAND = "&", ASTERISK = "*", LEFT_PAREN = "(", RIGHT_PAREN = ")", MINUS = "-", UNDERSCORE = "_", EQUALS = "=",
+            PLUS = "+", LEFT_BRACKET = "[", RIGHT_BRACKET = "]", LEFT_BRACE = "{", RIGHT_BRACE = "}", BACKSLASH = "\\", PIPE = "|",
+            SEMICOLON = ";", COLON = ":", QUOTE = "'", DOUBLE_QUOTE = "\"", COMMA = ",", PERIOD = ".", LESS_THAN = "<",
+            GREATER_THAN = ">", SLASH = "/", QUESTION = "?",
+            BACKSPACE = "backspace", DELETE = "delete", SHIFT = "shift", CAPS_LOCK = "caps lock", SCROLL_LOCK = "scroll lock",
+            CONTROL = "control", ESCAPE = "escape", INSERT = "insert", HOME = "home", END = "end", PAGE_UP = "page up", PAGE_DOWN = "page down" }
 
 # casts
 proc Num(@lower = "builds", value: any) -> num { return value; }

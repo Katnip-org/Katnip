@@ -27,6 +27,11 @@ proc timer(@opcode = "sensing_timer") -> num {}
 proc resetTimer(@opcode = "sensing_resettimer") -> void {}
 
 proc getProperty(@opcode = "sensing_of", property: str, target: ObjectTarget | str) -> any {}
+
+# TurboWarp's detection idiom: a boolean argument named "is compiled?" or "is TurboWarp?", read outside any custom
+# block, is true when TurboWarp runs the project (compiled, for the first). Vanilla Scratch reads both as false.
+public enum TurboWarpCheck { COMPILED = "is compiled?", RUNNING = "is TurboWarp?" }
+proc turboWarp(@opcode = "argument_reporter_boolean", check: TurboWarpCheck) -> bool {}
 proc current(@opcode = "sensing_current", unit: TimeUnit) -> num {}
 proc daysSince2000(@opcode = "sensing_dayssince2000") -> num {}
 proc isOnline(@opcode = "sensing_online") -> bool {}

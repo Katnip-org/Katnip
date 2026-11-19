@@ -121,6 +121,49 @@ function procProject(body: Record<string, Partial>, first: string, variables: Re
     }, variables, lists);
 }
 
+test("the stage's onClick is Scratch's stage-click hat, both ways", () => {
+    const sb3 = build(`stage { events.onClick() { looks.switchBackdrop(1); } }\nsprite A { }`);
+    assert.ok(opcodes(sb3).has("event_whenstageclicked"));
+    assert.ok(!opcodes(sb3).has("event_whenthisspriteclicked"));
+    assert.match(decompileSb3(sb3), /stage \{[^}]*events\.onClick\(\) \{/);
+});
+
+test("a whole list read as a value is Scratch's list reporter, which joins its items", () => {
+    const sb3 = build(`sprite A { private l: list<any> = ["a", "b"]; private s: any = ""; events.onFlag() { s = f"/{l}"; } }`);
+    assert.match(strFromU8(unzipSync(sb3)["project.json"]!), /\[13,"l","[^"]+"\]/);
+    const knip = decompileSb3(sb3);
+    assert.match(knip, /s = f"\/\{l\}";/);
+    assert.doesNotMatch(knip, /unsupported/);
+});
+
+test("a param never takes the name of its own proc or of a proc named after it", () => {
+    const proto = (proccode: string, names: string[]) => ({
+        opcode: "procedures_prototype", shadow: true,
+        mutation: { tagName: "mutation", children: [], proccode, argumentids: JSON.stringify(names), argumentnames: JSON.stringify(names), argumentdefaults: JSON.stringify(names.map(() => "")), warp: "false" },
+    });
+    const call = (proccode: string, arg?: string) => ({
+        opcode: "procedures_call", inputs: arg ? { [arg]: [3, `${arg}Value`, [10, ""]] } : {},
+        mutation: { tagName: "mutation", children: [], proccode, argumentids: JSON.stringify(arg ? [arg] : []), warp: "false" },
+    });
+    const reporter = (name: string) => ({ opcode: "argument_reporter_string_number", fields: { VALUE: [name, null] } });
+    // `x %s` takes a param named x (its own name); `a %s` takes b, and a proc named b comes after it
+    const knip = decompileProject(project({
+        defX: { opcode: "procedures_definition", next: "callX", inputs: { custom_block: [1, "protoX"] }, topLevel: true, x: 0, y: 0 },
+        protoX: proto("x %s", ["x"]),
+        callX: call("x %s", "x"),
+        xValue: reporter("x"),
+        defA: { opcode: "procedures_definition", next: "callB", inputs: { custom_block: [1, "protoA"] }, topLevel: true, x: 0, y: 200 },
+        protoA: proto("a %s", ["b"]),
+        callB: call("b %s", "b"),
+        bValue: reporter("b"),
+        defB: { opcode: "procedures_definition", inputs: { custom_block: [1, "protoB"] }, topLevel: true, x: 0, y: 400 },
+        protoB: proto("b %s", ["v"]),
+    }));
+    expectChecks(knip);
+    assert.match(knip, /proc x\(.*x2: any\) -> void \{\n\s+x\(x2\);/);
+    assert.match(knip, /proc a\(.*b2: any\) -> void \{\n\s+b\(b2\);/);
+});
+
 test("a trailing stop is dropped and number text is cleaned up", () => {
     const stop = { opcode: "control_stop", fields: { STOP_OPTION: ["this script", null] }, mutation: { tagName: "mutation", children: [], hasnext: "false" } };
     const knip = decompileProject(procProject({
@@ -287,6 +330,23 @@ test("asset names that can't be file names keep their exact Scratch name, each i
     assert.ok(sb3, errors.map((e) => e.message).join("\n"));
     const rebuilt = JSON.parse(strFromU8(unzipSync(sb3)["project.json"]!)).targets.find((t: { isStage: boolean }) => !t.isStage);
     assert.deepEqual(rebuilt.costumes.map((c: { name: string }) => c.name), names);
+});
+
+test("TurboWarp's `is compiled?` check survives, instead of folding to false", () => {
+    const knip = decompileProject(project({
+        hat: { opcode: "event_whenflagclicked", next: "if", topLevel: true, x: 0, y: 0 },
+        if: { opcode: "control_if", inputs: { CONDITION: [2, "not"], SUBSTACK: [2, "say"] } },
+        not: { opcode: "operator_not", inputs: { OPERAND: [2, "arg"] } },
+        arg: { opcode: "argument_reporter_boolean", fields: { VALUE: ["is compiled?", null] } },
+        say: { opcode: "looks_say", inputs: { MESSAGE: [1, [10, "Play on TurboWarp"]] } },
+    }));
+    expectChecks(knip);
+    assert.match(knip, /if \(!sensing\.turboWarp\(sensing\.TurboWarpCheck\.COMPILED\)\) \{/);
+    // ...and builds back to the very block TurboWarp looks for, unwrapped in the boolean slot
+    const blocks = Object.values(JSON.parse(strFromU8(unzipSync(build(knip))["project.json"]!)).targets[1].blocks) as Block[];
+    const arg = blocks.find((b) => b.opcode === "argument_reporter_boolean")!;
+    assert.deepEqual(arg.fields.VALUE, ["is compiled?", null]);
+    assert.equal(blocks.find((b) => b.opcode === "operator_not")!.inputs.OPERAND![0], 2);
 });
 
 test("a sprite whose name isn't an identifier keeps it, since blocks look sprites up by name", () => {

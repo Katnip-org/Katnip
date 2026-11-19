@@ -1513,7 +1513,16 @@ export class SemanticAnalyzer {
         }
 
         const receiver = this.inferType(objNode);
-        if (receiver.kind === "unknown") return { type: { kind: "unknown" } };
+        const methodArgs: CallArguments = {
+            positional: [{ type: receiver, node: objNode }, ...args.positional],
+            named: args.named,
+        };
+        if (receiver.kind === "unknown") {
+            // An `any` value is a Scratch scalar (a variable can't hold a list), so its methods are str's
+            const overloads = procOverloads(this.stdlibNamespace("str")?.scope.lookupLocal(propName) ?? [])
+                .filter(sig => sig.params[0]?.name === "self");
+            return overloads.length ? this.callProcedure(call, propName, overloads, methodArgs) : { type: { kind: "unknown" } };
+        }
 
         const nsName = this.typeHeadNamespace(receiver);
         const methodful = nsName !== null || receiver.kind === "struct";
@@ -1529,11 +1538,6 @@ export class SemanticAnalyzer {
             this.error(`'${propName}' is not a method of type '${typeToString(receiver)}'`, callee.property);
             return { type: { kind: "unknown" } };
         }
-
-        const methodArgs: CallArguments = {
-            positional: [{ type: receiver, node: objNode }, ...args.positional],
-            named: args.named,
-        };
         return this.callProcedure(call, propName, overloads, methodArgs);
     }
 

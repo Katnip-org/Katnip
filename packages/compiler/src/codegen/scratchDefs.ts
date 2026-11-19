@@ -108,6 +108,8 @@ export const opcodeSlots: Record<string, Slot[]> = {
     sensing_timer: [],
     sensing_resettimer: [],
     sensing_of: [field("PROPERTY"), menu("OBJECT", "sensing_of_object_menu", "OBJECT", "_stage_")],
+    // Only as `sensing.turboWarp(...)`, outside any proc; a proc's own params are emitted separately
+    argument_reporter_boolean: [field("VALUE")],
     sensing_current: [field("CURRENTMENU")],
     sensing_dayssince2000: [],
     sensing_online: [],
@@ -182,4 +184,5 @@ export const booleanOpcodes = new Set([
     "sensing_keypressed",
     "sensing_mousedown",
     "sensing_online",
+    "argument_reporter_boolean",
 ]);

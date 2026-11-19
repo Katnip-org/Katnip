@@ -233,7 +233,7 @@ export class SB3Generator {
             this.listIDs = new Map(globalLists);
             this.declare(target, ir_sprite.variables, ir_sprite.lists);
             this.topY = 0;
-            target.blocks = this.processBlocks(ir_sprite.scripts);
+            target.blocks = this.processBlocks(ir_sprite.scripts, isStage);
 
             for (const proc of [...reachableProcs(ir, ir_sprite), ...ir_sprite.procs.values()])
                 this.emitProc(proc, target.blocks);
@@ -343,13 +343,15 @@ export class SB3Generator {
     }
 
     /** One top-level hat block per script; `applySlots` routes the hat args, `emitStack` the body. */
-    private processBlocks(scripts: IRScript[]): BlockMap {
+    private processBlocks(scripts: IRScript[], isStage = false): BlockMap {
         const blocks: BlockMap = {};
         this.params.clear(); // A script has no params, so an argument reporter here is a bug.
 
         for (const script of scripts) {
             const [id, hat] = this.newBlock(script.hatOpcode, blocks, null, { topLevel: true, x: 0, y: this.topY });
             this.applySlots(hat, id, blocks, script.hatOpcode, script.args);
+            // Scratch never fires a sprite-click hat on the stage; `events.onClick()` there means the stage's own
+            if (isStage && hat.opcode === "event_whenthisspriteclicked") hat.opcode = "event_whenstageclicked";
             hat.next = this.emitStack(script.body, blocks, id);
             this.topY += stackHeight(id, blocks) + scriptGap;
         }
@@ -465,12 +467,11 @@ export class SB3Generator {
             }
             case "stackref":
                 return this.emitExpr(stackItem(expr), blocks, parent);
-            // `input` compresses a var to a [12, name, id] primitive, this is the unprocessed form.
+            // `input` compresses a var to a [12|13, name, id] primitive, this is the unprocessed form.
             case "var": {
-                const varID = this.refID(expr.name, "variable");
-                if (!varID) throw new KatnipError("Codegen",`undeclared variable '${expr.name}'`);
-                const [id, block] = this.newBlock("data_variable", blocks, parent);
-                block.fields.VARIABLE = [expr.name, varID];
+                const { id: varID, list } = this.valueRef(expr.name);
+                const [id, block] = this.newBlock(list ? "data_listcontents" : "data_variable", blocks, parent);
+                block.fields[list ? "LIST" : "VARIABLE"] = [expr.name, varID];
                 return id;
             }
             case "lit":
@@ -546,6 +547,15 @@ export class SB3Generator {
         return this.varIDs.get(name) ?? this.listIDs.get(name);
     }
 
+    /** A name read as a value. A list read whole is Scratch's list reporter, its items joined by spaces. */
+    private valueRef(name: string): { id: Uid; list: boolean } {
+        const id = this.varIDs.get(name);
+        if (id) return { id, list: false };
+        const listID = this.listIDs.get(name);
+        if (!listID) throw new KatnipError("Codegen", `undeclared variable '${name}'`);
+        return { id: listID, list: true };
+    }
+
     /** Broadcasts are registered on the stage, whichever target uses them. */
     private broadcastID(name: string): Uid {
         const existing = this.broadcastIDs.get(name);
@@ -578,9 +588,8 @@ export class SB3Generator {
                 if (!prim) return this.input(boolLit(expr.value), blocks, parent);
                 return [1, [prim, String(expr.value)] as Primitive];
             case "var": {
-                const id = this.refID(expr.name, "variable");
-                if (!id) throw new KatnipError("Codegen",`undeclared variable '${expr.name}'`);
-                return [3, [12, expr.name, id], shadow];
+                const { id, list } = this.valueRef(expr.name);
+                return [3, [list ? 13 : 12, expr.name, id], shadow];
             }
             case "op":
             case "param":

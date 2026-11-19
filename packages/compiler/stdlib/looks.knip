@@ -14,7 +14,7 @@ proc think(@opcode = "looks_thinkforsecs", msg: str, seconds: num) -> void {}
 
 proc switchCostume(@opcode = "looks_switchcostumeto", costume: str) -> void {}
 proc nextCostume(@opcode = "looks_nextcostume") -> void {}
-proc switchBackdrop(@opcode = "looks_switchbackdropto", backdrop: Backdrop | str) -> void {}
+proc switchBackdrop(@opcode = "looks_switchbackdropto", backdrop: Backdrop | str | num) -> void {}
 proc nextBackdrop(@opcode = "looks_nextbackdrop") -> void {}
 
 proc changeSize(@opcode = "looks_changesizeby", dSize: num) -> void {}

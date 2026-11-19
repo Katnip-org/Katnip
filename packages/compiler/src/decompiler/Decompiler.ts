@@ -24,6 +24,8 @@ interface Expr {
 interface ProcInfo {
     name: string;
     params: { raw: string; ident: string; ty: Ty }[];
+    /** Holds the params, so names made inside the body (loop counters) can't take one. */
+    scope: Names;
 }
 
 const ATOM = 100;
@@ -47,7 +49,7 @@ const arithmetic: Record<string, string> = {
 const mathHelpers: Record<string, string> = {
     abs: "abs", floor: "floor", ceiling: "ceil", sqrt: "sqrt",
     sin: "sin", cos: "cos", tan: "tan", asin: "asin", acos: "acos", atan: "atan",
-    ln: "ln", log: "log", "e ^": "epow",
+    ln: "ln", log: "log", "e ^": "epow", "10 ^": "tenpow",
 };
 
 const casts: Record<Exclude<Ty, "any">, string> = { num: "Num", str: "Str", bool: "Bool" };
@@ -268,12 +270,16 @@ export class Decompiler {
 
         const definitions = tops.filter((b) => b.opcode === "procedures_definition");
         this.procs = new Map();
-        for (const def of definitions) this.registerProc(def);
+        // Every proc name first: a param claimed earlier would otherwise be free to shadow a later proc, or its own
+        const named = definitions.map((def) => this.registerProc(def));
+        for (const register of named) register();
 
         const sections = definitions.map((def) => this.proc(def));
         for (const top of tops) {
-            const hat = this.stdlib.byOpcode.get(top.opcode);
-            if (hat?.hat) sections.push(this.hat(top, hat));
+            // The stage's click hat is `events.onClick()` inside `stage {}`; the compiler swaps the opcode back
+            const opcode = top.opcode === "event_whenstageclicked" ? "event_whenthisspriteclicked" : top.opcode;
+            const hat = this.stdlib.byOpcode.get(opcode);
+            if (hat?.hat) sections.push(this.hat({ ...top, opcode }, hat));
             else if (/_when/.test(top.opcode)) sections.push([`${INDENT}# unsupported: ${top.opcode} script`]);
         }
         return sections.flatMap((section, i) => (i ? ["", ...section] : section));
@@ -283,7 +289,8 @@ export class Decompiler {
         return (this.blocks[def.inputs.custom_block![1] as string] as Block).mutation as ProcedurePrototypeMutation;
     }
 
-    private registerProc(def: Block): void {
+    /** Claims the proc's name now; the returned step claims its params once every proc is named. */
+    private registerProc(def: Block): () => void {
         const mutation = this.prototype(def);
         const names: string[] = JSON.parse(mutation.argumentnames);
         const specs = mutation.proccode.match(/%[snb]/g) ?? [];
@@ -297,11 +304,15 @@ export class Decompiler {
         if (generated) name = tokens[0]!;
         if (!/[A-Za-z0-9]/.test(name)) name = "block";
 
-        const params = this.scope.child();
-        this.procs.set(mutation.proccode, {
-            name: this.scope.claim(name),
-            params: names.map((raw, i) => ({ raw, ident: params.claim(raw), ty: specs[i] === "%b" ? "bool" : "any" })),
-        });
+        const claimed = this.scope.claim(name);
+        return () => {
+            const scope = this.scope.child();
+            this.procs.set(mutation.proccode, {
+                name: claimed,
+                params: names.map((raw, i) => ({ raw, ident: scope.claim(raw), ty: specs[i] === "%b" ? "bool" : "any" })),
+                scope,
+            });
+        };
     }
 
     private proc(def: Block): string[] {
@@ -322,7 +333,10 @@ export class Decompiler {
         header.push(...info.params.map((p) => `${p.ident}: ${p.ty}`));
 
         this.inProc = true;
+        const sprite = this.scope;
+        this.scope = info.scope;
         const lines = this.body(`${INDENT}proc ${info.name}(${header.join(", ")}) -> void`, def.next, INDENT, true);
+        this.scope = sprite;
         this.inProc = false;
         this.params = new Map();
         return lines;
@@ -496,8 +510,7 @@ export class Decompiler {
                 return strLit(slot[1]);
             case 12:
                 return atom(this.vars.get(slot[2]) ?? identifier(slot[1]), "any");
-            case 13:
-                this.notes.push("list used as a value");
+            case 13: // the whole list as text, which the compiler lowers back to the list reporter
                 return atom(this.lists.get(slot[2]) ?? identifier(slot[1]), "any");
             default: {
                 if (String(slot[1]) === "") return numLit(0);
@@ -575,10 +588,16 @@ export class Decompiler {
                 return atom(`${this.listField(block)}[${this.listIndex(block).code}]`, "any");
             case "argument_reporter_string_number":
             case "argument_reporter_boolean": {
-                const param = this.params.get(block.fields.VALUE?.[0] ?? "");
+                const name = block.fields.VALUE?.[0] ?? "";
+                const param = this.params.get(name);
                 if (param) return atom(param.ident, param.ty);
-                // Outside its define block an argument reports its type's empty value
-                if (opcode === "argument_reporter_boolean") return atom("false", "bool", false);
+                if (opcode === "argument_reporter_boolean") {
+                    // TurboWarp answers these two outside any define block; folding them to false breaks its detection
+                    const check = name === "is compiled?" ? "COMPILED" : name === "is TurboWarp?" ? "RUNNING" : null;
+                    if (check) return atom(`sensing.turboWarp(sensing.TurboWarpCheck.${check})`, "bool");
+                    // Outside its define block any other argument reports its type's empty value
+                    return atom("false", "bool", false);
+                }
                 return strLit("");
             }
         }

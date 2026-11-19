@@ -34,7 +34,7 @@ proc round(@opcode = "operator_round", value: num) -> num {}
 public enum MathOp { ABS = "abs", FLOOR = "floor", CEIL = "ceiling", SQRT = "sqrt",
                      SIN = "sin", COS = "cos", TAN = "tan", 
                      ASIN = "asin", ACOS = "acos", ATAN = "atan",
-                     LN = "ln", LOG = "log", EPOW = "e ^" }
+                     LN = "ln", LOG = "log", EPOW = "e ^", TENPOW = "10 ^" }
 
 proc op(@opcode = "operator_mathop", op: MathOp, value: num) -> num {}
 
@@ -53,3 +53,4 @@ proc atan(@lower = "builds", value: num) -> num { return(op(MathOp.ATAN, value))
 proc ln(@lower = "builds", value: num) -> num { return(op(MathOp.LN, value)); }
 proc log(@lower = "builds", value: num) -> num { return(op(MathOp.LOG, value)); }
 proc epow(@lower = "builds", value: num) -> num { return(op(MathOp.EPOW, value)); }
+proc tenpow(@lower = "builds", value: num) -> num { return(op(MathOp.TENPOW, value)); }

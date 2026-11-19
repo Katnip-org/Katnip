@@ -17,6 +17,7 @@ const mathops: Record<string, (x: number) => number> = {
     ln: Math.log,
     sqrt: Math.sqrt,
     "e ^": Math.exp,
+    "10 ^": (x) => 10 ** x,
 };
 
 /** Compile options serving these virtual files by bare name, so `import "./lib.knip"` finds "lib.knip". */
@@ -69,6 +70,7 @@ function run(source: string, files: Record<string, string> = {}): unknown[] {
             case "operator_not": return !at(0);
             case "operator_join": return `${at(0)}${at(1)}`;
             case "operator_length": return String(at(0)).length;
+            case "operator_contains": return String(at(0)).toLowerCase().includes(String(at(1)).toLowerCase());
             case "operator_letter_of": return String(at(1))[n(0) - 1] ?? "";
             case "operator_mathop": return mathops[at(0)]!(n(1));
             case "data_lengthoflist": return listOf(expr.inputs[0]!).length;
@@ -702,6 +704,23 @@ test("as * doesn't re-export, clashes are errors, and sprites need it", () => {
     assert.match(buildErrors(`import "./cat.knip" as *;\nimport "./dog.knip" as *;`, other).join(), /'g' is public in both/);
     assert.match(buildErrors(`import "./cat.knip";`, globFiles).join(), /declares sprites, so import it with 'as \*'/);
     assert.match(buildErrors(`import "./cat.knip" as *;\nsprite Cat { }`, globFiles).join(), /two sprites are named 'Cat'/);
+});
+
+test("an `any` value has str's methods, so `!v.contains(x)` types and lowers", () => {
+    const main = `sprite A { private v: any = "Abc"; events.onFlag() { looks.say(Str(v.contains("b"))); looks.say(Str(!v.contains("z"))); } }`;
+    assert.deepEqual(buildErrors(main, {}), []);
+    assert.deepEqual(run(main), [true, true]);
+});
+
+test("Scratch's hidden keys, 10 ^, and a numbered backdrop are accepted", () => {
+    const main = `sprite A {
+        events.onKey("+") { }
+        events.onFlag() {
+            if (sensing.keyPressed("enter") || sensing.keyPressed(Key.SHIFT)) { looks.switchBackdrop(2); }
+        }
+    }`;
+    assert.deepEqual(buildErrors(main, {}), []);
+    assert.deepEqual(run(`sprite A { events.onFlag() { looks.say(Str(math.tenpow(2))); } }`), [100]);
 });
 
 test("`as` gives a variable its Scratch name, and every use follows it", () => {
