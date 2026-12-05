@@ -454,6 +454,35 @@ test("slices and keys() can be passed, and a proc writing to keys() can't touch 
     assert.deepEqual(listRun(procs, `looks.say(Str(count(b[1:2]))); looks.say(Str(count(d.keys()))); looks.say(Str(d.length()));`), [3, 3, 2]);
 });
 
+test("each stored list return is its own copy", () => {
+    const lol = `proc lol() -> list<num> { return [1, 2, 3, 4]; }`;
+    assert.deepEqual(listRun(lol, `private t1: list<num> = lol(); private t2: list<num> = lol(); t1[2] = 0; looks.say(Str(t2[2]));`), [2]);
+    assert.deepEqual(listRun(lol, `a = lol(); a[1] = 9; looks.say(f"{a.length()},{lol()[1]}");`), ["4,1"]);
+});
+
+test("assigning one list to another copies it", () => {
+    assert.deepEqual(listRun("", `a = b; a[1] = 0; looks.say(f"{a.length()},{a[2]},{b[1]}"); a = a; looks.say(Str(a.length()));`), ["3,20,10", 3]);
+    assert.deepEqual(listRun("", `private c: list<num> = b; c.add(1); looks.say(f"{c.length()},{b.length()}");`), ["4,3"]);
+});
+
+test("a list return reads directly, and two calls in one statement don't clobber each other", () => {
+    const procs = `public n: num = 0; proc next() -> list<num> { n += 1; return [n, n * 10]; }
+        proc total(xs: list<num>) -> num { private t: num = 0; for (x, xs) { t += x; } return t; }`;
+    assert.deepEqual(listRun(procs, `looks.say(Str(next()[2] + next()[2])); looks.say(Str(next().length()));`), [30, 2]);
+    assert.deepEqual(listRun(procs, `looks.say(Str(total(next()) + total(next())));`), [33]);
+    assert.deepEqual(listRun(procs, `for (x, next()) { looks.say(Str(x + next()[1])); }`), [3, 13]);
+    assert.deepEqual(listRun(procs, `for ((i, x), enumerate(next())) { looks.say(f"{i}:{x}"); private s: num = next()[1]; }`), ["1:1", "2:10"]);
+    assert.deepEqual(listRun(procs, `for ((x, y), zip(next(), b)) { looks.say(f"{x},{y}"); private s: num = next()[1]; }`), ["1,10", "10,20"]);
+    assert.deepEqual(listRun(procs, `for ((x, y), zip(next(), next())) { looks.say(f"{x},{y}"); }`), ["1,2", "10,20"]);
+});
+
+test("a list return can pass a list param, a slice or another proc's result through", () => {
+    const procs = `proc same(xs: list<num>) -> list<num> { return xs; }
+        proc head(xs: list<num>) -> list<num> { return xs[1:2]; }
+        proc wrap() -> list<num> { return same(b); }`;
+    assert.deepEqual(listRun(procs, `a = same(b); b[1] = 0; looks.say(f"{a[1]},{head(a).length()},{wrap()[1]}");`), ["10,2,0"]);
+});
+
 test("a struct list param keeps its field columns", () => {
     const procs = `struct P { x: num = 0, y: num = 0 } public ps: list<P> = [P(x = 1, y = 2)];
         proc ys(l: list<P>) -> num { l.add(P(x = 3, y = 4)); return l[l.length()].y + l[1].y; }`;
@@ -531,8 +560,7 @@ test("constructs with no lowering refuse to build", () => {
         [`looks.say("hi"); sprite Cat {}`, /top level/],
         [`sprite Cat { looks.say("hi"); }`, /directly in a sprite/],
         [`public c: list<num> = range(5); sprite Cat {}`, /initialized from a literal/],
-        [`public a: list<num> = []; public b = a; sprite Cat {}`, /initialized from a literal/],
-        [`public a: list<num> = []; public b: list<num> = []; sprite Cat { events.onFlag() { a = b; } }`, /whole list/],
+        [`public d: dict<str, num> = {}; public e: dict<str, num> = {}; sprite Cat { events.onFlag() { d = e; } }`, /whole dict/],
         [`public a: list<num> = []; sprite Cat { events.onFlag() { if (a == a) { } } }`, /whole lists/],
         [`proc two() -> (num, num) { return (1, 2); } sprite Cat { events.onFlag() { private a = two(); } }`, /must be unpacked/],
         [`sprite Cat { events.onFlag() { private t: (num, num) = (1, 2); } }`, /returned or unpacked/],
@@ -663,7 +691,7 @@ test("an error lowering a module's proc names that module's file", () => {
     const lib = `
         private a: list<num> = [];
         private b: list<num> = [];
-        public proc f() -> void { a = b; }
+        public proc f() -> void { if (a == b) { } }
     `;
     const main = `import "./lib.knip"; sprite A { events.onFlag() { lib.f(); } }`;
     const [message] = buildErrors(main, { "lib.knip": lib });

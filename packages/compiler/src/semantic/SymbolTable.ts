@@ -17,11 +17,12 @@ import type { InternalType } from "./InternalTypes.js";
  */
 export type LoweringKind = "reporter" | "command" | "yields" | "userproc" | "builds";
 
-/** Shape of a proc's return frame. Multi-size (list) returns are not supported yet. */
+/** Shape of a proc's return frame. A list return fills one hidden list per proc. */
 export type ReturnMethod =
     | { kind: "void" }
     | { kind: "scalar" }
-    | { kind: "tuple"; width: number };
+    | { kind: "tuple"; width: number }
+    | { kind: "list" };
 
 /** Codegen-relevant metadata extracted from a procedure's decorators. */
 export interface SignatureMeta {

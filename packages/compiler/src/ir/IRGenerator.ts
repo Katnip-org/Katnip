@@ -45,6 +45,7 @@ interface ReturnPlan {
     strategy: "var" | "vstack" | null;
     retVars: string[];
     vStackName: string | null;
+    retList: string | null;
 }
 
 export class IRGenerator {
@@ -74,6 +75,8 @@ export class IRGenerator {
 
     /** Return variables this statement read, which a later call in the statement would overwrite. */
     private liveRets: Extract<IRExpr, { kind: "var" }>[] = [];
+    /** Every proc's list-return list, so moving a live one copies it instead of setting a variable. */
+    private readonly retLists = new Set<string>();
     private stagedRets = 0;
     /** Names each staged value, so two in one statement don't share a variable. */
     private stageCount = 0;
@@ -403,8 +406,9 @@ export class IRGenerator {
 
         const slice = init?.type === "SliceAccess" ? init : null;
         const copied = init ? this.dictColumn(init) : null;
-        if (init && !slice && !copied && init.type !== (kind === "list" ? "ListExpression" : "DictExpression"))
-            throw new KatnipError("IR", `a ${kind} can only be initialized from a literal, a slice or a dict's keys() or values() for now`, spanOf(init));
+        const called = init && this.listCopySource(init) ? init : null;
+        if (init && !slice && !copied && !called && init.type !== (kind === "list" ? "ListExpression" : "DictExpression"))
+            throw new KatnipError("IR", `a ${kind} can only be initialized from a literal, another list, a slice, a call or a dict's keys() or values() for now`, spanOf(init));
 
         const entries = init?.type === "DictExpression" ? init.entries : [];
         const columns: [string, ExpressionNode[]][] =
@@ -417,13 +421,13 @@ export class IRGenerator {
         this.listNames.set(node.name, columns.map(([column]) => column));
 
         const baked = columns.map(([, elements]) => literals(elements));
-        const runtime = sink !== undefined || slice !== null || copied !== null || baked.some((values) => values === null);
+        const runtime = sink !== undefined || slice !== null || copied !== null || called !== null || baked.some((values) => values === null);
 
         const out = sink ?? (this.sprite ? this.spriteInit : this.init);
         const mark = this.pending.length;
         columns.forEach(([name, elements], i) => {
             target.lists.set(name, runtime ? [] : baked[i]!);
-            if (!runtime || slice || copied) return;
+            if (!runtime || slice || copied || called) return;
 
             this.emit(out, { kind: "raw", opcode: "data_deletealloflist", inputs: [{ kind: "var", name }] });
             for (const element of elements)
@@ -435,6 +439,7 @@ export class IRGenerator {
         });
         if (slice) this.assignSlice(columns[0]![0], slice, out);
         if (copied) this.copyList(copied, columns[0]![0], out);
+        if (called) this.assignList(columns[0]![0], called, out);
         this.popTo(out, mark);
     }
 
@@ -677,6 +682,46 @@ export class IRGenerator {
         this.callSliceProc(src, dst, [{ kind: "lit", value: 1 }, length, { kind: "lit", value: 1 }], out);
     }
 
+    /** `dst = expr` for a whole list: filled from a literal, or copied from wherever the value already is. */
+    private assignList(dst: string, expr: ExpressionNode, out: IRStmt[]): void {
+        if (expr.type === "SliceAccess") {
+            this.assignSlice(dst, expr, out);
+            return;
+        }
+        if (expr.type === "ListExpression") {
+            this.emit(out, { kind: "raw", opcode: "data_deletealloflist", inputs: [{ kind: "var", name: dst }] });
+            for (const element of expr.elements)
+                this.emit(out, { kind: "raw", opcode: "data_addtolist", inputs: [{ kind: "var", name: dst }, this.lowerExpr(element, out)] });
+            return;
+        }
+        const src = this.listSource(expr, out);
+        if (src !== dst) this.copyList(src, dst, out);
+    }
+
+    /** The list holding a list value right now. A call's list is only good until the proc runs again, so it's read at once. */
+    private listSource(expr: ExpressionNode, out: IRStmt[]): string {
+        if (!this.returnsList(expr)) {
+            const lists = this.listsOf(expr);
+            if (lists.length !== 1) throw new KatnipError("IR", "a dict can't be used as a list", spanOf(expr));
+            return lists[0]!;
+        }
+        const ret = this.lowerExpr(expr, out) as Extract<IRExpr, { kind: "var" }>;
+        this.liveRets = this.liveRets.filter((live) => live !== ret);
+        return ret.name;
+    }
+
+    /** A plain list or a list-returning call, which assignList copies from. */
+    private listCopySource(expr: ExpressionNode): boolean {
+        if (expr.type === "Identifier") return this.listNames.get(expr.name)?.length === 1;
+        return this.returnsList(expr);
+    }
+
+    private returnsList(expr: ExpressionNode): boolean {
+        if (expr.type !== "CallExpression") return false;
+        const sig = this.analyzer.callResolutions.get(expr);
+        return sig !== undefined && this.plans.get(sig)?.returns.kind === "list";
+    }
+
     private listsOf(node: ExpressionNode): string[] {
         const column = this.dictColumn(node);
         if (column) return [column];
@@ -736,16 +781,21 @@ export class IRGenerator {
 
     private planFor(mangled: string, returns: ReturnMethod, resolved?: "var" | "vstack"): ReturnPlan {
         if (returns.kind === "void")
-            return { mangled, returns, strategy: null, retVars: [], vStackName: null };
+            return { mangled, returns, strategy: null, retVars: [], vStackName: null, retList: null };
+        if (returns.kind === "list") {
+            const retList = `${mangled}_ret`;
+            this.retLists.add(retList);
+            return { mangled, returns, strategy: "var", retVars: [], vStackName: null, retList };
+        }
         if (resolved === "vstack")
-            return { mangled, returns, strategy: "vstack", retVars: [], vStackName: `${mangled}_stack` };
+            return { mangled, returns, strategy: "vstack", retVars: [], vStackName: `${mangled}_stack`, retList: null };
         const width = returns.kind === "tuple" ? returns.width : 1;
         let retVars;
         if (width === 1)
             retVars = [`${mangled}_ret`];
         else
             retVars = Array.from({ length: width }, (_, i) => `${mangled}_ret${i}`);
-        return { mangled, returns, strategy: "var", retVars, vStackName: null };
+        return { mangled, returns, strategy: "var", retVars, vStackName: null, retList: null };
     }
 
     private mangle(base: string): string {
@@ -794,6 +844,7 @@ export class IRGenerator {
     private lowerProcBody(stmt: ProcedureDeclarationNode, plan: NonNullable<ProcCopy["plan"]>, copy?: ProcCopy): IRProc {
         const sig = this.analyzer.procSignatures.get(stmt);
         if (plan.vStackName) (this.sprite ?? this.program).lists.set(plan.vStackName, []);
+        if (plan.retList) (this.sprite ?? this.program).lists.set(plan.retList, []);
         for (const name of plan.retVars) (this.sprite ?? this.program).variables.set(name, 0);
 
         const structVars = new Map(this.structVars);
@@ -880,7 +931,7 @@ export class IRGenerator {
             // A method writes to its receiver, and this one would only reach a throwaway copy
             if (param.name === "self" && this.dictColumn(resolved[i]!))
                 throw new KatnipError("IR", READ_ONLY_COLUMN, spanOf(node));
-            bindings.push({ param: param.name, ...this.boundLists(resolved[i]!, out) });
+            bindings.push({ param: param.name, ...this.boundLists(resolved[i]!, out, i) });
         });
         return this.copyPlan(sig, bindings);
     }
@@ -903,8 +954,16 @@ export class IRGenerator {
     }
 
     /** The real lists behind a list argument. keys() and values() go through a copy, as a proc may write to its param. */
-    private boundLists(arg: ExpressionNode, out: IRStmt[]): { lists: string[]; struct: boolean } {
+    private boundLists(arg: ExpressionNode, out: IRStmt[], slot: number): { lists: string[]; struct: boolean } {
         if (arg.type === "SliceAccess") return { lists: [(this.lowerSlice(arg, out) as { name: string }).name], struct: false };
+        // Copied per arg slot: the proc might call the same one again, or get its result twice
+        if (this.returnsList(arg)) {
+            const src = this.listSource(arg, out);
+            const hidden = `${src}_arg${slot}`;
+            (this.sprite ?? this.program).lists.set(hidden, []);
+            this.copyList(src, hidden, out);
+            return { lists: [hidden], struct: false };
+        }
         const column = this.dictColumn(arg);
         if (column) {
             const hidden = `${column}_arg`;
@@ -1030,7 +1089,10 @@ export class IRGenerator {
                           ? node.argument.elements
                           : [node.argument];
                 let lowered: IRExpr[];
-                if (node.argument && this.analyzer.exprTypes.get(node.argument)?.kind === "struct")
+                if (plan.retList) {
+                    this.assignList(plan.retList, node.argument!, out);
+                    lowered = [];
+                } else if (node.argument && this.analyzer.exprTypes.get(node.argument)?.kind === "struct")
                     lowered = this.lowerStruct(node.argument, out);
                 else
                     lowered = values.map((expr) => this.lowerExpr(expr, out));
@@ -1122,14 +1184,11 @@ export class IRGenerator {
                 if (node.left.type !== "Identifier")
                     throw new KatnipError("IR", "this can't be assigned to; a stdlib constant is read-only", spanOf(node.left));
                 if (this.listNames.has(node.left.name)) {
-                    const copied = this.dictColumn(node.right);
-                    if (copied && node.operator === "=" && this.listNames.get(node.left.name)!.length === 1) {
-                        this.copyList(copied, this.listNames.get(node.left.name)![0]!, out);
-                        break;
-                    }
-                    if (node.operator !== "=" || node.right.type !== "SliceAccess" || this.listNames.get(node.left.name)!.length > 1)
-                        throw new KatnipError("IR", "a whole list or dict can only be replaced with a slice or a dict's keys() or values() for now", spanOf(node.left));
-                    this.assignSlice(this.listNames.get(node.left.name)![0]!, node.right, out);
+                    const lists = this.listNames.get(node.left.name)!;
+                    const right = node.right;
+                    if (node.operator !== "=" || lists.length > 1 || !(right.type === "SliceAccess" || this.dictColumn(right) || this.listCopySource(right)))
+                        throw new KatnipError("IR", "a whole dict can't be replaced yet, and a list only with another list, a slice, a call or a dict's keys() or values()", spanOf(node.left));
+                    this.assignList(lists[0]!, right, out);
                     break;
                 }
                 const value: IRExpr =
@@ -1244,7 +1303,7 @@ export class IRGenerator {
         if (node.pattern.type !== "Identifier")
             throw new KatnipError("IR", "a tuple pattern here isn't supported yet; only dict, zip() and enumerate() loops destructure", spanOf(node.pattern));
         if (this.lowerForRange(node, out)) return;
-        const iterable = this.lowerExpr(node.iterable, out);
+        const iterable = this.loopList(node.iterable, out);
         const name = this.declare(node.pattern.name);
 
         if (type?.kind === "primitive" && type.name === "num") {
@@ -1268,6 +1327,16 @@ export class IRGenerator {
             inputs: [structuredClone(iterable)],
         };
         this.emit(out, { kind: "for", iter: name, times, body: [this.set(name, element), ...this.lowerBlock(node.body)] });
+    }
+
+    /** A loop's iterable. A call's list is copied first, as the body may call the proc again and refill it mid-loop. */
+    private loopList(expr: ExpressionNode, out: IRStmt[]): IRExpr {
+        if (!this.returnsList(expr)) return this.lowerExpr(expr, out);
+        const src = this.listSource(expr, out);
+        const hidden = this.mangle(`${src}_iter`);
+        (this.sprite ?? this.program).lists.set(hidden, []);
+        this.copyList(src, hidden, out);
+        return { kind: "var", name: hidden };
     }
 
     /** Walks a list of structs by index, binding `name`'s fields from every column each iteration. */
@@ -1319,7 +1388,7 @@ export class IRGenerator {
             return true;
         }
 
-        const lists = args.map((arg) => this.lowerExpr(arg, out));
+        const lists = args.map((arg) => this.loopList(arg, out));
         const iter = this.declare(names[0]!);
         const item = (list: IRExpr): IRExpr => ({
             kind: "op",
@@ -1644,8 +1713,18 @@ export class IRGenerator {
 
         // An argument is read as the call starts, so only what's left over needs moving clear of the call.
         const consumed = nodesIn(args);
-        for (const ret of this.liveRets) {
+        // Cleared first: copying a list is itself a call, which must not move these again
+        const live = this.liveRets;
+        this.liveRets = [];
+        for (const ret of live) {
             if (consumed.has(ret)) continue;
+            if (this.retLists.has(ret.name)) {
+                const hidden = this.mangle(`${ret.name}_stage`);
+                (this.sprite ?? this.program).lists.set(hidden, []);
+                this.copyList(ret.name, hidden, out);
+                ret.name = hidden;
+                continue;
+            }
             const name = this.declare(`ret_stage${this.stagedRets++}`);
             this.emit(out, this.set(name, { kind: "var", name: ret.name }));
             ret.name = name;
@@ -1654,6 +1733,11 @@ export class IRGenerator {
 
         this.emit(out, { kind: "call", proc: plan.mangled, args });
         if (!plan.strategy) return [];
+        if (plan.retList) {
+            const ret: Extract<IRExpr, { kind: "var" }> = { kind: "var", name: plan.retList };
+            this.liveRets.push(ret);
+            return [ret];
+        }
         if (plan.strategy === "var") {
             const rets = plan.retVars.map((name): Extract<IRExpr, { kind: "var" }> => ({ kind: "var", name }));
             this.liveRets.push(...rets);
@@ -1747,6 +1831,9 @@ export class IRGenerator {
                         opcode: "operator_letter_of",
                         inputs: [index, this.lowerExpr(node.object, out)],
                     };
+                // The proc's own list node, so a later call in the statement can still move it
+                if (this.returnsList(node.object))
+                    return { kind: "op", opcode: "data_itemoflist", inputs: [this.lowerExpr(node.object, out), index] };
 
                 const lists = this.listsOf(node.object);
                 const at: IRExpr =

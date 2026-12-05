@@ -549,16 +549,12 @@ export class SemanticAnalyzer {
         if (meta.proccode !== undefined) this.checkProccode(meta.proccode, meta, node);
 
         // TODO: Implement the features the program currently blocks
-        if (
-            !meta.opcode &&
-            meta.lower !== "builds" &&
-            node.returnType?.type === "Type" &&
-            (node.returnType.typeName === "list" || node.returnType.typeName === "dict")
-        ) {
-            this.error(
-                `Procedures cannot return '${node.returnType.typeName}' yet (multi-size returns are not supported)`,
-                node.returnType,
-            );
+        if (!meta.opcode && meta.lower !== "builds" && node.returnType?.type === "Type") {
+            const element = node.returnType.typeParams?.[0];
+            if (node.returnType.typeName === "dict")
+                this.error(`Procedures cannot return 'dict' yet`, node.returnType);
+            else if (node.returnType.typeName === "list" && element?.type === "Type" && this.isStruct(element.typeName))
+                this.error(`Procedures cannot return a list of structs yet`, node.returnType);
         }
 
         const key = node.parameters.map((p) => typeNodeKey(p.paramType)).join(",");
@@ -610,12 +606,17 @@ export class SemanticAnalyzer {
         if (returnType.type === "TupleType") return { kind: "tuple", width: returnType.elements.length };
         if (returnType.type === "Type" && returnType.typeName === "void") return { kind: "void" };
         if (returnType.type === "Type") {
+            if (returnType.typeName === "list") return { kind: "list" };
             const struct = this.current
                 .lookup(returnType.typeName)
                 ?.find((s): s is StructSymbol => s.kind === "struct");
             if (struct) return { kind: "tuple", width: struct.fields.length };
         }
         return { kind: "scalar" };
+    }
+
+    private isStruct(name: string): boolean {
+        return this.current.lookup(name)?.some((s) => s.kind === "struct") ?? false;
     }
 
     /** Pulls codegen-relevant decorators (@opcode, @hat) out of a proc's decorator list. */

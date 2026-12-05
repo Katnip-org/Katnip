@@ -102,7 +102,12 @@ export function resolveReturnStrategies(
         if (meta.opcode || meta.lower === "builds" || meta.returns?.kind === "void") continue;
         const requested = meta.ret ?? "auto";
         const inCycle = cyclic.has(sig);
-        if (requested === "var" && inCycle) {
+        if (meta.returns?.kind === "list") {
+            // One shared list can't hold a frame per call, and a list doesn't fit a vstack slot
+            if (inCycle) error(`'${declaration.name}' returns a list, so it can't be part of a call cycle yet`, declaration);
+            else if (requested === "vstack") error(`@ret = "vstack" isn't supported on a proc returning a list`, declaration);
+            meta.retResolved = "var";
+        } else if (requested === "var" && inCycle) {
             error(
                 `@ret = "var" is unsafe on '${declaration.name}': it is part of a call cycle and would silently return wrong values. Use "vstack" or "auto".`,
                 declaration,

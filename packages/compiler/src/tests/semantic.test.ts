@@ -249,9 +249,12 @@ test("@operator is only allowed on a builds proc", () => {
     );
 });
 
-test("list and dict returns on user procs are rejected", () => {
-    assert.match(errorsOf("proc f() -> list<num> { return []; }"), /multi-size returns/);
-    assert.match(errorsOf("proc f() -> dict<str, num> { return {}; }"), /multi-size returns/);
+test("list returns are allowed, but not dicts, lists of structs or recursion", () => {
+    assert.equal(errorsOf("proc f() -> list<num> { return []; }"), "");
+    assert.match(errorsOf("proc f() -> dict<str, num> { return {}; }"), /cannot return 'dict'/);
+    assert.match(errorsOf("struct P { x: num = 0 } proc f() -> list<P> { return []; }"), /list of structs/);
+    assert.match(errorsOf("proc f(n: num) -> list<num> { if (n > 0) { return f(n - 1); } return []; }"), /call cycle/);
+    assert.match(errorsOf(`proc f(@ret = "vstack") -> list<num> { return []; }`), /vstack/);
 });
 
 test("dict literals with mixed values check against the declared union", () => {
