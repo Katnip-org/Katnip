@@ -144,11 +144,12 @@ export class IRGenerator {
         // Same reason: a sprite can index a global list declared below it
         for (const stmt of ast.body) if (stmt.type === "VariableDeclaration") this.declareMember(stmt);
 
-        // Sprites from files imported `as *`, each seeing its own file's names
+        // Imported sprites, each seeing its own file's names
         for (const module of this.analyzer.modules) {
             const scope = this.fileScopes.get(module.sourcePath);
-            if (!scope || !this.analyzer.globbed.has(module.sourcePath)) continue;
-            for (const stmt of spritesOf(module.ast)) this.inModule(scope, () => this.lowerSprite(stmt, scope.renamed));
+            if (!scope) continue;
+            for (const stmt of spritesOf(module.ast))
+                if (this.analyzer.importedSprites.has(stmt)) this.inModule(scope, () => this.lowerSprite(stmt, scope.renamed));
         }
 
         for (const stmt of ast.body) {
@@ -222,8 +223,8 @@ export class IRGenerator {
             for (const stmt of module.ast.body) {
                 if (stmt.type === "StructDeclaration") this.structs.set(stmt.name, stmt.fields);
                 if (stmt.type !== "VariableDeclaration") continue;
-                // A file imported `as *` shares its public variables under their own names, as globals
-                if (!globbed || !isPublicVar(stmt)) {
+                // A file imported `as *` shares its public variables under their own names, as globals, and `import x from` shares x
+                if (!(globbed && isPublicVar(stmt)) && !this.analyzer.pickedVars.has(stmt)) {
                     emitted.set(stmt, scratchNameOf(stmt) ?? `${prefix}${stmt.name}`);
                     continue;
                 }

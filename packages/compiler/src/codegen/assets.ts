@@ -1,6 +1,6 @@
 import { md5 } from "js-md5";
 
-import type { AST, CallExpressionNode, ExpressionNode, LiteralExpressionNode, SourceLocation } from "../parser/AST-nodes.js";
+import type { AST, CallExpressionNode, ExpressionNode, LiteralExpressionNode, SourceLocation, SpriteDeclarationNode } from "../parser/AST-nodes.js";
 import { importedError, specifierSpan, spritesOf, type AssetReader, type ImportedModule } from "../semantic/ModuleLoader.js";
 import { ErrorReporter, KatnipError } from "../utils/ErrorReporter.js";
 
@@ -18,11 +18,11 @@ export type AssetTable = Map<string, ResolvedAsset>;
  * Reads every costume/sound declared in the file's sprites, and in the sprites of files imported `as *`, each
  * resolved from its own file. Missing files are reported like unresolvable imports.
  */
-export function loadAssets(ast: AST, fromPath: string, read: AssetReader, reporter: ErrorReporter, spriteFiles: ImportedModule[] = []): AssetTable {
+export function loadAssets(ast: AST, fromPath: string, read: AssetReader, reporter: ErrorReporter, modules: ImportedModule[] = [], built = new Set<SpriteDeclarationNode>()): AssetTable {
     const table: AssetTable = new Map();
     const sources = [
         { sprites: spritesOf(ast), path: fromPath, report: (err: KatnipError) => reporter.add(err) },
-        ...spriteFiles.map((m) => ({ sprites: spritesOf(m.ast), path: m.sourcePath, report: (err: KatnipError) => reporter.add(importedError(m, err)) })),
+        ...modules.map((m) => ({ sprites: spritesOf(m.ast).filter((s) => built.has(s)), path: m.sourcePath, report: (err: KatnipError) => reporter.add(importedError(m, err)) })),
     ];
     for (const { sprites, path, report } of sources) for (const stmt of sprites) {
         for (const decl of stmt.body.body) {

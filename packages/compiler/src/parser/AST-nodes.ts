@@ -243,6 +243,8 @@ export interface ImportDeclarationNode extends NodeBase {
     /** Span of the quoted specifier, so resolution errors underline the path itself. */
     specifierLoc: SourceLocation;
     alias?: string;
+    /** `import f, Cat from "..."`: only these public names (or sprites) come in, unprefixed. */
+    names?: string[];
 }
 
 export interface AssetDeclarationNode extends NodeBase {

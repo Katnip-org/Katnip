@@ -734,6 +734,28 @@ test("as * doesn't re-export, clashes are errors, and sprites need it", () => {
     assert.match(buildErrors(`import "./cat.knip" as *;\nsprite Cat { }`, globFiles).join(), /two sprites are named 'Cat'/);
 });
 
+test("import a, b from brings in just those names, unprefixed", () => {
+    const files = {
+        "lib.knip": `public n: num = 1; public other: num = 5; public proc twice(x: num) -> num { return x * 2; } public proc unused() -> void { other = 6; }`,
+    };
+    const main = `import n, twice from "./lib.knip"; public other: num = 0; sprite Cat { events.onFlag() { n += 3; looks.say(Str(twice(n))); } }`;
+    assert.deepEqual(buildErrors(main, files), []);
+    assert.deepEqual(run(main, files), [8]);
+    const { ir } = compileToIR(main, withFiles(files));
+    // The picked variable is a plain stage variable; the unpicked one keeps its prefix, so it doesn't collide with main's `other`
+    assert.deepEqual([...ir!.variables.keys()].sort(), ["lib.other", "n", "other", "twice_ret"]);
+    assert.match(buildErrors(`import n from "./lib.knip"; sprite Cat { events.onFlag() { looks.say(Str(twice(1))); } }`, files).join(), /'twice'/);
+    assert.match(buildErrors(`import nope from "./lib.knip";`, files).join(), /has no public 'nope'/);
+    assert.match(buildErrors(`import n from "./lib.knip"; public n: num = 0;`, files).join(), /'n' is already declared/);
+});
+
+test("import Cat from adds only that sprite to the build", () => {
+    const files = { "pets.knip": `public shared: num = 4; sprite Cat { events.onFlag() { looks.say(Str(shared)); } } sprite Dog { }` };
+    const { ir } = compileToIR(`import Cat from "./pets.knip";`, withFiles(files));
+    assert.deepEqual(ir!.sprites.map((s) => s.name), ["Cat"]);
+    assert.deepEqual(run(`import Cat from "./pets.knip";`, files), [4]);
+});
+
 test("an `any` value has str's methods, so `!v.contains(x)` types and lowers", () => {
     const main = `sprite A { private v: any = "Abc"; events.onFlag() { looks.say(Str(v.contains("b"))); looks.say(Str(!v.contains("z"))); } }`;
     assert.deepEqual(buildErrors(main, {}), []);

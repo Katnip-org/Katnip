@@ -59,9 +59,8 @@ function analyze(source: string, options: Options) {
     }
 
     loadData(ast, options.path ?? "", read, reporter);
-    // Files imported `as *` bring their sprites, and those sprites' costumes and sounds, into the build
-    const spriteFiles = analyzer.modules.filter((m) => analyzer.globbed.has(m.sourcePath));
-    const assets = loadAssets(ast, options.path ?? "", read, reporter, spriteFiles);
+    // Imported sprites bring their costumes and sounds into the build
+    const assets = loadAssets(ast, options.path ?? "", read, reporter, analyzer.modules, analyzer.importedSprites);
 
     if (isStdlibSource(source)) analyzer.checkAsStdlib();
     analyzer.analyze(ast);
@@ -137,8 +136,7 @@ export function compileToSb3(
     const errors = reporter.getErrors();
     if (reporter.hasErrors() || !ast || !analyzer) return { errors };
 
-    const imported = analyzer.modules.some((m) => analyzer.globbed.has(m.sourcePath) && spritesOf(m.ast).length);
-    if (!imported && !spritesOf(ast).length)
+    if (!analyzer.importedSprites.size && !spritesOf(ast).length)
         reporter.add(new KatnipError("Compiler", "no sprites declared, so this builds to an empty project", undefined, "warning"));
 
     try {

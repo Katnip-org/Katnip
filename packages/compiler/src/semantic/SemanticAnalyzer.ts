@@ -357,27 +357,45 @@ export class SemanticAnalyzer {
     readonly writtenVars = new Set<unknown>();
     /** Source paths of files imported `as *` anywhere: their public variables keep plain names, and their sprites join the build. */
     readonly globbed = new Set<string>();
+    /** Imported sprites that join the build: all of a file imported `as *`, or the ones an `import Cat from` names. */
+    readonly importedSprites = new Set<SpriteDeclarationNode>();
+    /** Variables an `import x from` names, which keep their plain names like an `as *` file's. */
+    readonly pickedVars = new Set<unknown>();
 
     /**
-     * Binds imported modules in the current scope: as a namespace, or with `as *` each public name directly.
-     * Call before analyze(); each module is analyzed once, however many files import it.
+     * Binds imported modules in the current scope: as a namespace, with `as *` each public name directly,
+     * or with `import a, b from` just those. Call before analyze(); each module is analyzed once, however many files import it.
      */
     loadImports(modules: ImportedModule[]): void {
         for (const module of modules) {
             const facade = this.moduleScope(module);
+            const bind = (sym: SymbolEntry): void => {
+                // The same symbol reached by two imports is one declaration, not a clash
+                if (this.current.lookupLocal(sym.name)?.includes(sym)) return;
+                const clash = this.current.declare(sym);
+                if (clash) this.error(`'${sym.name}' from '${module.sourcePath}' clashes with a name already in this scope`, module.importNode);
+            };
             if (module.glob) {
                 this.globbed.add(module.sourcePath);
-                for (const symbols of facade.entries().values())
+                for (const sprite of spritesOf(module.ast)) this.importedSprites.add(sprite);
+                for (const symbols of facade.entries().values()) for (const sym of symbols) bind(sym);
+                continue;
+            }
+            if (module.importNode.names) {
+                for (const name of module.importNode.names) {
+                    const sprite = spritesOf(module.ast).find((s) => s.name === name);
+                    const symbols = facade.lookupLocal(name) ?? [];
+                    if (sprite) this.importedSprites.add(sprite);
+                    else if (!symbols.length) this.error(`'${module.sourcePath}' has no public '${name}' to import`, module.importNode);
                     for (const sym of symbols) {
-                        // The same symbol reached by two imports is one declaration, not a clash
-                        if (this.current.lookupLocal(sym.name)?.includes(sym)) continue;
-                        const clash = this.current.declare(sym);
-                        if (clash) this.error(`'${sym.name}' from '${module.sourcePath}' clashes with a name already in this scope`, module.importNode);
+                        if (sym.declNode.type === "VariableDeclaration") this.pickedVars.add(sym.declNode);
+                        bind(sym);
                     }
+                }
                 continue;
             }
             if (spritesOf(module.ast).length)
-                this.error(`'${module.sourcePath}' declares sprites, so import it with 'as *' to add them to the build`, module.importNode);
+                this.error(`'${module.sourcePath}' declares sprites, so import it with 'as *' to add them to the build, or name the ones you want: import Cat from "..."`, module.importNode);
             this.declare({ kind: "namespace", name: module.namespace, declNode: module.importNode, scope: facade }, module.importNode);
         }
     }

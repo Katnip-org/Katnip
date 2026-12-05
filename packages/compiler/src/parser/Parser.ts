@@ -808,13 +808,20 @@ export class Parser {
         };
     }
 
-    /** Parses `import "./thing.knip";`, `import "../sub/thing.knip" as thing;`, `import "./g.knip" as *;`, or `costume "./a.svg" as "a b";` */
+    /** Parses `import "./thing.knip";`, `import "../sub/thing.knip" as thing;`, `import "./g.knip" as *;`, `import f, Cat from "./g.knip";` or `costume "./a.svg" as "a b";` */
     private parseImportLike(type: "import" | "costume" | "sound"): StatementNode {
         const keyword = this.consume({ type: "Identifier", value: type}, `Expected ${type} keyword`);
-        const specifier = this.consume({ type: "String" }, `Expected a quoted path after '${type}'`);
+        let names: string[] | undefined;
+        if (type === "import" && this.checkToken("type", ["Identifier"])) {
+            names = [];
+            do names.push(this.consume({ type: "Identifier" }, "Expected a name to import").token.value);
+            while (this.tryConsume("type", [","]));
+            this.consume({ type: "Identifier", value: "from" }, "Expected 'from' after the imported names");
+        }
+        const specifier = this.consume({ type: "String" }, `Expected a quoted path after '${names ? "from" : type}'`);
 
         let alias: string | undefined;
-        if (this.checkToken("value", ["as"])) {
+        if (!names && this.checkToken("value", ["as"])) {
             this.advance();
             if (type === "import" && this.checkToken("type", [UnitTokenType.Asterisk])) {
                 this.advance();
@@ -835,7 +842,7 @@ export class Parser {
             alias,
             loc: { start: keyword.start, end: this.previous()?.end || keyword.start },
         };
-        if (type === "import") return { type: "ImportDeclaration", ...decl };
+        if (type === "import") return { type: "ImportDeclaration", ...decl, names };
         return { type: "AssetDeclaration", kind: type, ...decl };
     }
 
