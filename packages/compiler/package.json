@@ -30,6 +30,14 @@
     ".": {
       "types": "./build/index.d.ts",
       "import": "./build/index.js"
+    },
+    "./packages": {
+      "types": "./build/packages/index.d.ts",
+      "import": "./build/packages/index.js"
+    },
+    "./node": {
+      "types": "./build/node/index.d.ts",
+      "import": "./build/node/index.js"
     }
   },
   "files": [
@@ -46,6 +54,7 @@
   "dependencies": {
     "fflate": "^0.8.3",
     "js-md5": "^0.9.2",
+    "smol-toml": "^1.9.1",
     "yargs": "^18.0.0"
   },
   "devDependencies": {

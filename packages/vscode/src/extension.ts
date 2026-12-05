@@ -1,42 +1,36 @@
 import * as vscode from "vscode";
 
-import { readFileSync } from "node:fs";
 import * as path from "node:path";
 
-import type { KatnipError, ImportResolver, AssetReader } from "../compiler/build/index.js" with { "resolution-mode": "import" };
-
-const fileResolver: ImportResolver = (specifier, fromPath) => {
-    const resolved = path.resolve(
-        path.dirname(fromPath),
-        specifier.endsWith(".knip") ? specifier : `${specifier}.knip`,
-    );
-    const open = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === resolved);
-    if (open) return { path: resolved, source: open.getText() };
-    try {
-        return { path: resolved, source: readFileSync(resolved, "utf8") };
-    } catch {
-        return null;
-    }
-};
-
-const fileAssetReader: AssetReader = (specifier, fromPath) => {
-    try {
-        return readFileSync(path.resolve(path.dirname(fromPath), specifier));
-    } catch {
-        return null;
-    }
-};
+import type { KatnipError } from "../compiler/build/index.js" with { "resolution-mode": "import" };
 
 type Compiler = typeof import("../compiler/build/index.js", { with: { "resolution-mode": "import" } });
+type NodeHost = typeof import("../compiler/build/node/index.js", { with: { "resolution-mode": "import" } });
 
 let diagnostics: vscode.DiagnosticCollection;
 let output: vscode.OutputChannel;
 let compilerPromise: Promise<Compiler> | undefined;
+let hostPromise: Promise<NodeHost> | undefined;
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
 function loadCompiler(context: vscode.ExtensionContext): Promise<Compiler> {
     const entry = vscode.Uri.joinPath(context.extensionUri, "compiler", "build", "index.js").toString();
     return (compilerPromise ??= import(entry) as Promise<Compiler>);
+}
+
+function loadHost(context: vscode.ExtensionContext): Promise<NodeHost> {
+    const entry = vscode.Uri.joinPath(context.extensionUri, "compiler", "build", "node", "index.js").toString();
+    return (hostPromise ??= import(entry) as Promise<NodeHost>);
+}
+
+/** Unsaved edits in open editors win over the file on disk, for imported files and manifests alike. */
+const openDocument = (file: string): string | undefined =>
+    vscode.workspace.textDocuments.find((d) => d.uri.fsPath === file)?.getText();
+
+/** How a compile of `doc` finds its imports (files and packages) and assets. */
+async function compileOptions(context: vscode.ExtensionContext, doc: vscode.TextDocument) {
+    const { projectResolver, fileAssetReader } = await loadHost(context);
+    return { path: doc.uri.fsPath, resolve: projectResolver(doc.uri.fsPath, openDocument), readAsset: fileAssetReader };
 }
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -69,7 +63,7 @@ async function check(context: vscode.ExtensionContext, doc: vscode.TextDocument)
         const { checkSource } = await loadCompiler(context);
         // A debounced or first-load check can land after the document closed; don't resurrect its diagnostics.
         if (doc.isClosed) return;
-        const errors = await checkSource(doc.getText(), { path: doc.uri.fsPath, resolve: fileResolver, readAsset: fileAssetReader });
+        const errors = await checkSource(doc.getText(), await compileOptions(context, doc));
         diagnostics.set(doc.uri, errors.map((err) => toDiagnostic(doc, err)));
         output.appendLine(`Checked ${doc.uri.fsPath}: ${errors.length} diagnostic(s).`);
     } catch (err) {
@@ -82,7 +76,7 @@ async function hover(context: vscode.ExtensionContext, doc: vscode.TextDocument,
     const { getHover } = await loadCompiler(context);
     // VS Code counts UTF-16 units from 0; Katnip counts code points from 1.
     const column = [...doc.lineAt(pos.line).text.slice(0, pos.character)].length + 1;
-    const text = getHover(doc.getText(), pos.line + 1, column, { path: doc.uri.fsPath, resolve: fileResolver, readAsset: fileAssetReader });
+    const text = getHover(doc.getText(), pos.line + 1, column, await compileOptions(context, doc));
     if (!text) return null;
     return new vscode.Hover(new vscode.MarkdownString().appendCodeblock(text, "katnip"));
 }
@@ -96,11 +90,7 @@ async function build(context: vscode.ExtensionContext): Promise<void> {
 
     try {
         const { compileToSb3 } = await loadCompiler(context);
-        const { errors, sb3 } = await compileToSb3(doc.getText(), {
-            path: doc.uri.fsPath,
-            resolve: fileResolver,
-            readAsset: fileAssetReader,
-        });
+        const { errors, sb3 } = await compileToSb3(doc.getText(), await compileOptions(context, doc));
         diagnostics.set(doc.uri, errors.map((err) => toDiagnostic(doc, err)));
 
         if (!sb3) {
@@ -150,7 +140,7 @@ const MEMBER_KINDS = {
 async function complete(context: vscode.ExtensionContext, doc: vscode.TextDocument, pos: vscode.Position): Promise<vscode.CompletionItem[]> {
     const { getMemberCompletions } = await loadCompiler(context);
     const column = [...doc.lineAt(pos.line).text.slice(0, pos.character)].length + 1;
-    const members = getMemberCompletions(doc.getText(), pos.line + 1, column, { path: doc.uri.fsPath, resolve: fileResolver, readAsset: fileAssetReader });
+    const members = getMemberCompletions(doc.getText(), pos.line + 1, column, await compileOptions(context, doc));
     if (members) {
         return members.map((member) => {
             const item = new vscode.CompletionItem(member.name, MEMBER_KINDS[member.kind]);

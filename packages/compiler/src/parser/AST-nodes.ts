@@ -244,7 +244,13 @@ export interface ImportDeclarationNode extends NodeBase {
     specifierLoc: SourceLocation;
     alias?: string;
     /** `import f, Cat from "..."`: only these public names (or sprites) come in, unprefixed. */
-    names?: string[];
+    names?: ImportedName[];
+}
+
+/** One entry of an import list. Only a sprite may be renamed (`Cat as Kitty`), and it is emitted under the new name. */
+export interface ImportedName {
+    name: string;
+    alias?: string;
 }
 
 export interface AssetDeclarationNode extends NodeBase {

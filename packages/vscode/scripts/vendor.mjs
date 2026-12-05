@@ -1,6 +1,5 @@
 // Copies the built compiler (JS + stdlib + its runtime deps) into ./compiler so the packaged extension is fully self-contained
-import { cp, rm, access, writeFile, mkdir } from "node:fs/promises";
-import { createRequire } from "node:module";
+import { cp, rm, access, writeFile, mkdir, realpath } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
@@ -27,9 +26,9 @@ await cp(join(compiler, "stdlib"), join(dest, "stdlib"), { recursive: true });
 await writeFile(join(dest, "package.json"), JSON.stringify({ type: "module" }) + "\n");
 
 // `vsce package --no-dependencies` ships no node_modules, so the compiler's runtime deps have to come along by hand.
-const require = createRequire(import.meta.url);
-for (const name of ["fflate", "js-md5"]) {
-    const pkg = dirname(require.resolve(`${name}/package.json`, { paths: [compiler] }));
+// Read through the compiler's own node_modules links (pnpm symlinks them); not every package exports its package.json.
+for (const name of ["fflate", "js-md5", "smol-toml"]) {
+    const pkg = await realpath(join(compiler, "node_modules", name));
     await cp(pkg, join(dest, "node_modules", name), noMaps);
 }
 

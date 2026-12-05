@@ -35,6 +35,8 @@ import {
     type IRSprite,
     type IRStmt,
 } from "./IRNode.js";
+import { bindArgs } from "./bindArgs.js";
+import { packageProcPrefixes, rewriteEmittedLiterals } from "./emittedNames.js";
 
 type StackRef = Extract<IRExpr, { kind: "stackref" }>;
 
@@ -101,6 +103,10 @@ export class IRGenerator {
     private readonly fileScopes = new Map<string, ModuleScope>();
     /** Katnip name => Scratch name, for globals declared `cloud` or `as "..."`. */
     private readonly scratchNames = new Map<string, string>();
+    /** `vec.` for each proc a package declares; its sb3 name carries the package's prefix. */
+    private procPrefixes = new Map<ProcedureDeclarationNode, string>();
+    /** Package variables shared `as *` or by `import x from`: read by their bare names, emitted under the package's prefix. */
+    private readonly packageVarNames = new Map<VariableDeclarationNode, string>();
 
     /** Vstack slots pushed and not yet popped: one list name per slot, in push order. */
     private readonly pending: string[] = [];
@@ -127,6 +133,8 @@ export class IRGenerator {
 
     generate(ast: AST): IRProgram {
         for (const stmt of ast.body) if (stmt.type === "StructDeclaration") this.structs.set(stmt.name, stmt.fields);
+        rewriteEmittedLiterals(this.analyzer);
+        this.procPrefixes = packageProcPrefixes(this.analyzer.modules);
         this.planReturns();
         this.declareModules();
         // Collected before any sprite is lowered, because a sprite may be declared ahead of the
@@ -217,8 +225,10 @@ export class IRGenerator {
             !this.plainVars.has(decl) && scratchNameOf(decl) === undefined &&
             decl.initializer?.type === "Literal" && !this.analyzer.writtenVars.has(decl);
         const plainOwners = new Map<string, string>();
+        // A package's prefix is public and fixed, so a project file whose namespace matches it is the one that moves aside
+        for (const module of this.analyzer.modules) if (module.package?.entry) this.usedNames.add(module.package.prefix);
         const prefixes = this.analyzer.modules.map((module) => {
-            const prefix = `${this.mangle(module.namespace)}.`;
+            const prefix = this.moduleVarPrefix(module);
             const globbed = this.analyzer.globbed.has(module.sourcePath);
             for (const stmt of module.ast.body) {
                 if (stmt.type === "StructDeclaration") this.structs.set(stmt.name, stmt.fields);
@@ -232,7 +242,9 @@ export class IRGenerator {
                 if (owner) throw new KatnipError("IR", `'${stmt.name}' is public in both '${owner}' and '${module.sourcePath}'; files imported 'as *' share one stage, so one has to be renamed`);
                 plainOwners.set(stmt.name, module.sourcePath);
                 this.plainVars.set(stmt, module);
-                emitted.set(stmt, scratchNameOf(stmt) ?? stmt.name);
+                // A package's shared variables still carry its prefix: only the root project's names go unprefixed
+                if (module.package && scratchNameOf(stmt) === undefined) this.packageVarNames.set(stmt, `${prefix}${stmt.name}`);
+                emitted.set(stmt, scratchNameOf(stmt) ?? this.packageVarNames.get(stmt) ?? stmt.name);
             }
             return prefix;
         });
@@ -244,6 +256,11 @@ export class IRGenerator {
             } else {
                 Object.assign(member, { type: "Identifier", name: emitted.get(decl) });
             }
+        }
+        // Bare names reaching a shared package variable, from its own file or an importer, become its sb3 name
+        for (const [identifier, decl] of this.analyzer.moduleVarRefs) {
+            const name = this.packageVarNames.get(decl);
+            if (name) identifier.name = name;
         }
 
         this.analyzer.modules.forEach((module, i) => {
@@ -277,15 +294,18 @@ export class IRGenerator {
                 if (sig) this.buildsScopes.set(sig, scope);
             }
 
-            // Everyone else reaches these through their dotted names
+            // Everyone else reaches these through their dotted names, and so does the file itself where a
+            // bare name to a shared package variable was rewritten to one
             for (const stmt of vars) {
                 const name = emitted.get(stmt)!;
                 const lists = scope.listNames.get(stmt.name);
-                if (lists) global.listNames.set(name, lists);
                 const fields = scope.structVars.get(stmt.name);
-                if (fields) global.structVars.set(name, fields);
                 const columns = scope.structLists.get(stmt.name);
-                if (columns) global.structLists.set(name, columns);
+                for (const maps of [global, scope]) {
+                    if (lists) maps.listNames.set(name, lists);
+                    if (fields) maps.structVars.set(name, fields);
+                    if (columns) maps.structLists.set(name, columns);
+                }
             }
             Object.assign(this, global);
         });
@@ -294,9 +314,19 @@ export class IRGenerator {
         this.modulePrefix = "";
     }
 
+    /**
+     * `vec.` for a package's entry file and `vec.util.` for the files it imports by path, so each file's private
+     * variables stay apart. A file outside any package gets its namespace, made unique.
+     */
+    private moduleVarPrefix(module: ImportedModule): string {
+        if (!module.package) return `${this.mangle(module.namespace)}.`;
+        if (module.package.entry) return `${module.package.prefix}.`;
+        return `${this.mangle(`${module.package.prefix}.${module.namespace}`)}.`;
+    }
+
     /** `renamed` seeds the sprite's names: its file's own variables, for a sprite from a file imported `as *`. */
     private lowerSprite(node: SpriteDeclarationNode, renamed: ReadonlyMap<string, string> = new Map()): void {
-        const name = node.scratchName ?? node.name;
+        const name = this.analyzer.spriteNames.get(node) ?? node.scratchName ?? node.name;
         if (this.program.sprites.some((s) => s.name === name))
             throw new KatnipError("IR", `two sprites are named '${name}'; each sprite in a build needs its own name`, spanOf(node));
         this.sprite = {
@@ -753,16 +783,7 @@ export class IRGenerator {
     }
 
     private callArgs(call: CallExpressionNode, sig: Signature): ExpressionNode[] {
-        const named = new Map<string, ExpressionNode>();
-        const positional: ExpressionNode[] = [];
-        for (const arg of call.arguments) {
-            if (arg.type === "NamedArgument") named.set(arg.name, arg.value);
-            else positional.push(arg);
-        }
-        if (sig.params[0]?.name === "self" && call.object.type === "MemberExpression")
-            positional.unshift(call.object.object);
-
-        const args = sig.params.map((param, i) => named.get(param.name) ?? positional[i] ?? param.default!);
+        const args = bindArgs(call, sig);
         if (listWriters.has(sig.meta?.opcode ?? "") && args[0] && this.dictColumn(args[0]))
             throw new KatnipError("IR", READ_ONLY_COLUMN, spanOf(call));
         return args;
@@ -775,7 +796,7 @@ export class IRGenerator {
             if (sig.meta?.lower !== "userproc") continue;
 
             const returns = sig.meta.returns ?? { kind: "void" };
-            const name = sig.meta.stdlib ? `katnip_${decl.name}` : decl.name;
+            const name = sig.meta.stdlib ? `katnip_${decl.name}` : `${this.procPrefixes.get(decl) ?? ""}${decl.name}`;
             this.plans.set(sig, this.planFor(this.mangle(name), returns, sig.meta.retResolved));
         }
     }
@@ -1505,6 +1526,8 @@ export class IRGenerator {
      */
     private emittedName(node: VariableDeclarationNode): string {
         const { name } = node;
+        const packaged = this.packageVarNames.get(node);
+        if (packaged) return packaged;
         const scratch = scratchNameOf(node);
         if (scratch !== undefined) {
             // A sprite's own member or a module's private one is reached through that scope's renames; a global everywhere

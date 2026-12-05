@@ -6,7 +6,7 @@ import { isValuedTokenType, UnitTokenType } from "../lexer/Token.js";
 import type { Token, TokenInfoFor, TokenPos, TokenType, ValuedToken } from "../lexer/Token.js";
 import { ErrorReporter, KatnipError } from "../utils/ErrorReporter.js";
 import { KatnipLog, KatnipLogType, Logger } from "../utils/Logger.js";
-import { type AST, type LiteralExpressionNode, type DecoratorNode, type ParameterNode, type ProcedureDeclarationNode, type TypeNode, type TupleTypeNode, type NamedArgumentNode, type ExpressionNode, type StatementNode, type ErrorStatementNode, type EnumDeclarationNode, type EnumMemberNode, type StructDeclarationNode, type StructFieldNode, type VariableDeclarationNode, VariableDeclarationType, type VariableAssignmentNode, type DictEntryNode, type ElifClauseNode, type BlockNode, type CaseDeclarationNode, type DefaultCaseDeclarationNode, type BinaryOperator, type AssignmentOperator, type UnaryOperator } from "./AST-nodes.js";
+import { type AST, type LiteralExpressionNode, type DecoratorNode, type ParameterNode, type ProcedureDeclarationNode, type TypeNode, type TupleTypeNode, type NamedArgumentNode, type ExpressionNode, type StatementNode, type ErrorStatementNode, type EnumDeclarationNode, type EnumMemberNode, type StructDeclarationNode, type StructFieldNode, type VariableDeclarationNode, VariableDeclarationType, type VariableAssignmentNode, type DictEntryNode, type ElifClauseNode, type BlockNode, type CaseDeclarationNode, type DefaultCaseDeclarationNode, type BinaryOperator, type AssignmentOperator, type UnaryOperator, type ImportedName } from "./AST-nodes.js";
 import { bindingPowerTable, getBindingPower } from "./BindingPowerTable.js";
 
 /** Words that start a top-level declaration, so error recovery stops in front of them. */
@@ -808,14 +808,18 @@ export class Parser {
         };
     }
 
-    /** Parses `import "./thing.knip";`, `import "../sub/thing.knip" as thing;`, `import "./g.knip" as *;`, `import f, Cat from "./g.knip";` or `costume "./a.svg" as "a b";` */
+    /** Parses `import "./thing.knip";`, `import "../sub/thing.knip" as thing;`, `import "./g.knip" as *;`, `import f, Cat as Kitty from "./g.knip";` or `costume "./a.svg" as "a b";` */
     private parseImportLike(type: "import" | "costume" | "sound"): StatementNode {
         const keyword = this.consume({ type: "Identifier", value: type}, `Expected ${type} keyword`);
-        let names: string[] | undefined;
+        let names: ImportedName[] | undefined;
         if (type === "import" && this.checkToken("type", ["Identifier"])) {
             names = [];
-            do names.push(this.consume({ type: "Identifier" }, "Expected a name to import").token.value);
-            while (this.tryConsume("type", [","]));
+            do {
+                const imported: ImportedName = { name: this.consume({ type: "Identifier" }, "Expected a name to import").token.value };
+                if (this.tryConsume("value", ["as"]))
+                    imported.alias = this.consume({ type: "Identifier" }, "Expected a new name after 'as'").token.value;
+                names.push(imported);
+            } while (this.tryConsume("type", [","]));
             this.consume({ type: "Identifier", value: "from" }, "Expected 'from' after the imported names");
         }
         const specifier = this.consume({ type: "String" }, `Expected a quoted path after '${names ? "from" : type}'`);

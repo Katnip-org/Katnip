@@ -12,6 +12,7 @@ import type {
     StructDeclarationNode,
     StructFieldNode,
     MemberExpressionNode,
+    IdentifierExpressionNode,
     NodeBase,
     ProcedureDeclarationNode,
     SpriteDeclarationNode,
@@ -353,12 +354,16 @@ export class SemanticAnalyzer {
     private readonly structScopes = new Map<StructSymbol, Scope>();
     /** `m.x` reads and writes, by the module variable they reach; a namespace name alone can't tell two files apart. */
     readonly importedMembers = new Map<MemberExpressionNode, VariableDeclarationNode>();
+    /** Bare names that reach a module variable, by that variable: its own file's uses, and `as *` or `import x from` importers'. */
+    readonly moduleVarRefs = new Map<IdentifierExpressionNode, VariableDeclarationNode>();
     /** Module variables something assigns to, which therefore can't fold to their initializer. */
     readonly writtenVars = new Set<unknown>();
     /** Source paths of files imported `as *` anywhere: their public variables keep plain names, and their sprites join the build. */
     readonly globbed = new Set<string>();
     /** Imported sprites that join the build: all of a file imported `as *`, or the ones an `import Cat from` names. */
     readonly importedSprites = new Set<SpriteDeclarationNode>();
+    /** Imported sprites renamed by `import Cat as Kitty from`, which are emitted under the new name. */
+    readonly spriteNames = new Map<SpriteDeclarationNode, string>();
     /** Variables an `import x from` names, which keep their plain names like an `as *` file's. */
     readonly pickedVars = new Set<unknown>();
 
@@ -382,11 +387,12 @@ export class SemanticAnalyzer {
                 continue;
             }
             if (module.importNode.names) {
-                for (const name of module.importNode.names) {
+                for (const { name, alias } of module.importNode.names) {
                     const sprite = spritesOf(module.ast).find((s) => s.name === name);
                     const symbols = facade.lookupLocal(name) ?? [];
-                    if (sprite) this.importedSprites.add(sprite);
+                    if (sprite) this.importSprite(sprite, alias, module);
                     else if (!symbols.length) this.error(`'${module.sourcePath}' has no public '${name}' to import`, module.importNode);
+                    else if (alias) this.error(`only a sprite can be renamed in an import list; import '${module.sourcePath}' under a namespace to rename '${name}'`, module.importNode);
                     for (const sym of symbols) {
                         if (sym.declNode.type === "VariableDeclaration") this.pickedVars.add(sym.declNode);
                         bind(sym);
@@ -398,6 +404,16 @@ export class SemanticAnalyzer {
                 this.error(`'${module.sourcePath}' declares sprites, so import it with 'as *' to add them to the build, or name the ones you want: import Cat from "..."`, module.importNode);
             this.declare({ kind: "namespace", name: module.namespace, declNode: module.importNode, scope: facade }, module.importNode);
         }
+    }
+
+    /** A sprite joins the build once, under one name: `import Cat as Kitty from` emits it as Kitty. */
+    private importSprite(sprite: SpriteDeclarationNode, alias: string | undefined, module: ImportedModule): void {
+        const name = alias ?? sprite.scratchName ?? sprite.name;
+        const bound = this.spriteNames.get(sprite) ?? (this.importedSprites.has(sprite) ? sprite.scratchName ?? sprite.name : undefined);
+        if (bound !== undefined && bound !== name)
+            this.error(`sprite '${sprite.name}' from '${module.sourcePath}' is already imported as '${bound}'`, module.importNode);
+        this.importedSprites.add(sprite);
+        if (alias) this.spriteNames.set(sprite, alias);
     }
 
     /**
@@ -1208,6 +1224,8 @@ export class SemanticAnalyzer {
                     this.error(`'${expression.name}' is not defined`, expression);
                     return { kind: "unknown" };
                 }
+                if (sym.kind === "variable" && this.moduleVars.has(sym.declNode as StatementNode))
+                    this.moduleVarRefs.set(expression, sym.declNode as VariableDeclarationNode);
                 if (sym.kind === "procedure") {
                     this.error(`'${expression.name}' is a procedure: call it with (...)`, expression);
                     return { kind: "unknown" };
