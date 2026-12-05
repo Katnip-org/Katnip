@@ -1,0 +1,33 @@
+{
+  "name": "@katnip-org/grammar",
+  "version": "0.1.0",
+  "description": "TextMate grammar for the Katnip language (.knip), shared by the VS Code extension, the web editor and the docs.",
+  "license": "Apache-2.0",
+  "author": "Benjamin Clark",
+  "homepage": "https://katnip.org",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Katnip-org/Katnip.git",
+    "directory": "packages/grammar"
+  },
+  "bugs": {
+    "url": "https://github.com/Katnip-org/Katnip/issues"
+  },
+  "keywords": [
+    "katnip",
+    "textmate",
+    "grammar",
+    "syntax-highlighting"
+  ],
+  "exports": {
+    "./katnip.tmLanguage.json": "./katnip.tmLanguage.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "katnip.tmLanguage.json",
+    "NOTICE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

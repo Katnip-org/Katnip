@@ -88,8 +88,9 @@
         },
         { "name": "storage.type.katnip", "match": "\\b(proc|enum|struct|sprite)\\b" },
         { "name": "storage.type.katnip", "match": "\\bstage\\b(?=\\s*\\{)" },
+        { "name": "storage.modifier.katnip", "match": "\\b(?:private|public)\\s+cloud\\b(?=\\s+[A-Za-z_])" },
         { "name": "storage.modifier.katnip", "match": "\\b(private|public)\\b" },
-        { "name": "keyword.control.import.katnip", "match": "\\b(import|costume|sound)\\b(?=\\s*[\"'])" },
+        { "name": "keyword.control.import.katnip", "match": "\\b(import|from|costume|sound)\\b(?=\\s*[\"'])" },
         { "name": "keyword.control.import.katnip", "match": "\\bas\\b" },
         { "name": "variable.language.self.katnip", "match": "\\bself\\b" }
       ]

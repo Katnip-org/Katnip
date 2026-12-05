@@ -1,6 +1,7 @@
 packages:
   - "packages/compiler"
   - "packages/vscode"
+  - "packages/grammar"
 allowBuilds:
   # Both are vsce publish-time extras (marketplace signing, PAT keychain).
   # `vsce package` does not need either, so skip the native builds.

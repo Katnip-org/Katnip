@@ -33,3 +33,8 @@ for (const name of ["fflate", "js-md5", "smol-toml"]) {
 }
 
 console.log("Vendored compiler -> packages/vscode/compiler");
+
+// The grammar lives in packages/grammar; a packaged extension can't point outside its own folder, so copy it in
+await mkdir(join(ext, "syntaxes"), { recursive: true });
+await cp(join(ext, "..", "grammar", "katnip.tmLanguage.json"), join(ext, "syntaxes", "katnip.tmLanguage.json"));
+console.log("Vendored grammar -> packages/vscode/syntaxes");
