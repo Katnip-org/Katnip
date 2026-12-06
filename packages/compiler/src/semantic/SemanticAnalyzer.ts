@@ -160,6 +160,9 @@ export class SemanticAnalyzer {
     /** Which signature each call resolved to, for the call graph and IR lowering. */
     readonly callResolutions = new Map<CallExpressionNode, Signature>();
 
+    /** Calls written `ns.proc(...)`: their dotted head is a namespace, not a `self` receiver. */
+    readonly namespaceCalls = new Set<CallExpressionNode>();
+
     /** User proc declarations to their signatures, for the call graph and IR lowering. */
     readonly procSignatures = new Map<ProcedureDeclarationNode, Signature>();
 
@@ -1540,6 +1543,7 @@ export class SemanticAnalyzer {
                     this.error(`'${head.name}.${propName}' is not a procedure and cannot be called`, callee);
                     return { type: { kind: "unknown" } };
                 }
+                this.namespaceCalls.add(call);
                 return this.callProcedure(call, `${head.name}.${propName}`, overloads, args);
             }
             case "enum":

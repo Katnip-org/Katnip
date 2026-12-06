@@ -677,7 +677,7 @@ export class IRGenerator {
 
     private structListSelf(node: CallExpressionNode, sig: Signature): string[] | null {
         if (!sig.meta?.stdlib || sig.params[0]?.name !== "self" || node.object.type !== "MemberExpression") return null;
-        const self = node.object.object;
+        const self = bindArgs(node, sig, this.analyzer.namespaceCalls.has(node))[0]!;
         if (self.type !== "Identifier") return null;
         return this.structLists.get(self.name) ?? null;
     }
@@ -783,7 +783,7 @@ export class IRGenerator {
     }
 
     private callArgs(call: CallExpressionNode, sig: Signature): ExpressionNode[] {
-        const args = bindArgs(call, sig);
+        const args = bindArgs(call, sig, this.analyzer.namespaceCalls.has(call));
         if (listWriters.has(sig.meta?.opcode ?? "") && args[0] && this.dictColumn(args[0]))
             throw new KatnipError("IR", READ_ONLY_COLUMN, spanOf(call));
         return args;

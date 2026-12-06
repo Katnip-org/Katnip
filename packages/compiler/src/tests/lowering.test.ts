@@ -599,6 +599,13 @@ test("the importer can read and write public module state, and the module sees i
     assert.deepEqual(run(inFlag(`import "./lib.knip";`, body), { "lib.knip": lib }), [1, 5, 6, 2]);
 });
 
+test("a self proc is callable both through its namespace and as a method", () => {
+    const lib = `public proc sub(self: num, by: num = 1) -> num { return self - by; }`;
+    const files = { "lib.knip": lib };
+    assert.deepEqual(run(inFlag(`import "./lib.knip";`, say("lib.sub(10, 3)", "lib.sub(10)")), files), [7, 9]);
+    assert.deepEqual(run(inFlag(`import "./lib.knip" as *; public v: num = 10;`, say("v.sub(3)")), files), [7]);
+});
+
 test("two modules and the main file can share a variable name", () => {
     const files = { "a.knip": `public n: num = 0; public proc set() -> void { n = 1; }`, "b.knip": `public n: num = 0; public proc set() -> void { n = 2; }` };
     const source = inFlag(`import "./a.knip"; import "./b.knip"; public n: num = 3;`, `a.set(); b.set(); ${say("a.n", "b.n", "n")}`);

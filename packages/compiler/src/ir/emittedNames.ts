@@ -77,7 +77,7 @@ function rewriteCall(call: CallExpressionNode, analyzer: SemanticAnalyzer, renam
     if (!sig || !slots) return;
 
     const written = new Set(call.arguments.map((arg) => (arg.type === "NamedArgument" ? arg.value : arg)));
-    bindArgs(call, sig).forEach((arg, i) => {
+    bindArgs(call, sig, analyzer.namespaceCalls.has(call)).forEach((arg, i) => {
         const slot = slots[i];
         if (!slot || !written.has(arg) || arg.type !== "Literal" || typeof arg.value !== "string") return;
         const name = rename(slot, arg.value);
